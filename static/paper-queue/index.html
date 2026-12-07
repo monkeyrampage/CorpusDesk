@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f3ea">
+  <title>Paper Queue</title>
+  <link rel="stylesheet" href="static/paper-queue/app.css">
+  <script src="static/paper-queue/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to reading desk</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <a class="brand" href="app">
+        <span class="brand-mark" aria-hidden="true"><span></span></span>
+        <span>Paper Queue</span>
+      </a>
+      <div id="account" class="account" hidden>
+        <span id="account-name" class="account-name"></span>
+        <button id="logout" class="button button-small" type="button">Log out</button>
+      </div>
+      <span id="signed-out" class="masthead-note">Private reading queue</span>
+    </div>
+  </header>
+
+  <div class="shell desk">
+    <main id="main" tabindex="-1">
+      <div class="intro">
+        <h1>Your reading desk</h1>
+        <p>Find papers in Crossref, keep reading notes, and track what you read.</p>
+      </div>
+      <p id="notice" class="message global-message" role="status" aria-live="polite" aria-atomic="true"></p>
+
+      <section id="authentication" class="surface auth-card" aria-labelledby="auth-title">
+        <div class="section-heading">
+          <div>
+            <h2 id="auth-title">Log in</h2>
+            <p id="auth-description">Open your private queue.</p>
+          </div>
+          <button id="auth-switch" type="button" class="text-button">Create an account</button>
+        </div>
+        <form id="auth-form" method="post">
+          <div class="auth-fields">
+            <label for="username">Username
+              <input id="username" name="username" type="text" required minlength="3" maxlength="30" pattern="[A-Za-z0-9_]{3,30}" autocomplete="username" autocapitalize="none" spellcheck="false">
+            </label>
+            <label for="password">Password
+              <input id="password" name="password" type="password" required minlength="10" maxlength="128" autocomplete="current-password">
+            </label>
+          </div>
+          <p id="auth-hint" class="field-hint" hidden>Use 3 to 30 letters, digits, or underscores for your username and at least 10 characters for your password.</p>
+          <div class="form-footer">
+            <button id="auth-submit" class="button button-primary" type="submit">Log in</button>
+            <p id="auth-feedback" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
+          </div>
+        </form>
+      </section>
+
+      <section class="surface discovery" aria-labelledby="discover-title">
+        <div class="section-heading">
+          <div>
+            <h2 id="discover-title">Find papers</h2>
+            <p>Search by title, author, or topic, or paste a DOI to import directly.</p>
+          </div>
+        </div>
+        <form id="discovery-form">
+          <label class="visually-hidden" for="discovery-input">Crossref search or DOI</label>
+          <div class="search-bar">
+            <span class="search-icon" aria-hidden="true"></span>
+            <input id="discovery-input" name="q" type="text" required maxlength="2048" placeholder="Search Crossref or paste a DOI" autocomplete="off" spellcheck="false" disabled>
+            <button id="discovery-submit" class="button button-primary" type="submit" disabled>Search</button>
+          </div>
+        </form>
+        <p id="discovery-feedback" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
+        <ul id="search-results" class="search-results" aria-label="Crossref search results" hidden></ul>
+      </section>
+
+      <section id="queue" class="queue" aria-labelledby="queue-title">
+        <div class="section-heading queue-heading">
+          <h2 id="queue-title" tabindex="-1">Reading queue</h2>
+          <button id="refresh" class="button button-small" type="button" hidden><span aria-hidden="true">↻</span> Refresh</button>
+        </div>
+        <div id="reading-counts" class="reading-counts" aria-label="Reading progress">
+          <div class="stat to_read"><span><span aria-hidden="true">○</span> To read</span><strong id="count-to_read">—</strong></div>
+          <div class="stat reading"><span><span aria-hidden="true">◐</span> Reading</span><strong id="count-reading">—</strong></div>
+          <div class="stat read"><span><span aria-hidden="true">●</span> Read</span><strong id="count-read">—</strong></div>
+        </div>
+        <p id="stats-feedback" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
+        <p id="queue-feedback" class="queue-state" role="status" aria-live="polite" aria-atomic="true">Log in to see your reading queue.</p>
+        <div id="paper-groups"></div>
+      </section>
+    </main>
+
+    <aside class="inspector" aria-labelledby="inspector-title">
+      <div class="inspector-heading">
+        <div class="inspector-label">
+          <span class="inspector-mark" aria-hidden="true">›_</span>
+          <h2 id="inspector-title">API inspector</h2>
+        </div>
+        <button id="clear-inspector" class="inspector-clear" type="button">Clear</button>
+      </div>
+      <p class="inspector-description">Requests from this desk, with HTTP status, timing, and response previews.</p>
+      <div class="inspector-toolbar">
+        <span class="request-status"><span class="request-dot" aria-hidden="true"></span> Request log</span>
+        <span id="request-count">0 requests</span>
+      </div>
+      <p id="inspector-empty" class="inspector-empty">Requests will appear here as you use the desk.</p>
+      <ol id="request-log" class="request-log" aria-label="API requests"></ol>
+      <p class="inspector-footer">Authentication responses and request headers are hidden.</p>
+    </aside>
+  </div>
+</body>
+</html>

@@ -1,0 +1,772 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const statuses = [
+  { id: "to_read", label: "To read", symbol: "○" },
+  { id: "reading", label: "Reading", symbol: "◐" },
+  { id: "read", label: "Read", symbol: "●" },
+];
+
+const state = {
+  session: null,
+  authMode: "login",
+  papers: new Map(),
+  cards: new Map(),
+  results: [],
+  pendingImports: new Set(),
+  queueRevision: 0,
+  queueRequests: 0,
+  statsRequests: 0,
+  inspectorRequests: [],
+  inspectorGeneration: 0,
+};
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function button(text, className = "button button-small") {
+  const control = element("button", className, text);
+  control.type = "button";
+  return control;
+}
+
+function message(node, text = "", tone = "") {
+  node.textContent = text;
+  node.dataset.tone = tone;
+}
+
+const sensitiveKey = /authorization|password|token|credentials?|secret|cookie|user.?name/i;
+
+function redactString(value, token) {
+  let result = value;
+  if (token) result = result.split(token).join("[redacted]");
+  return result
+    .replace(/(?:authorization|password|token|credentials?|secret|cookie|user.?name)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "[redacted]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "[redacted]")
+    .replace(/\b[A-Za-z0-9_-]{43}\b/g, "[redacted]");
+}
+
+function responsePreview(path, data, format, token) {
+  if (path.startsWith("/api/auth/")) return "Authentication response hidden.";
+  if (data === null) return "No response body.";
+  const safe = format === "json"
+    ? JSON.stringify(data, (key, value) => {
+      if (sensitiveKey.test(key) || redactString(key, token) !== key) return undefined;
+      return typeof value === "string" ? redactString(value, token) : value;
+    }, 2)
+    : redactString(data, token);
+  const limit = 1800;
+  return safe.length > limit ? safe.slice(0, limit).trimEnd() + "\n…" : safe;
+}
+
+function requestRow(entry) {
+  const row = element("li", "request-row");
+  const detail = element("details");
+  const summary = element("summary");
+  const content = element("span", "request-content");
+  const path = element("span", "request-path", entry.path);
+  const timing = element("span", "request-timing");
+  const status = element("span", "request-code", entry.status ?? "Network error");
+  if (entry.status >= 200 && entry.status < 300) status.classList.add("is-success");
+  if (entry.status >= 400 && entry.status < 500) status.classList.add("is-client-error");
+  if (!entry.status || entry.status >= 500) status.classList.add("is-server-error");
+
+  timing.append(status, document.createTextNode(`${entry.ms} ms`));
+  content.append(element("span", "request-method", entry.method), timing, path);
+  summary.append(content);
+  detail.append(summary, element("pre", "request-preview", entry.preview));
+  row.append(detail);
+  return row;
+}
+
+function updateInspectorCount() {
+  const count = state.inspectorRequests.length;
+  byId("request-count").textContent = `${count} request${count === 1 ? "" : "s"}`;
+  byId("inspector-empty").hidden = count > 0;
+}
+
+function logRequest(entry, generation) {
+  if (generation !== state.inspectorGeneration) return;
+  state.inspectorRequests.unshift(entry);
+  const list = byId("request-log");
+  list.prepend(requestRow(entry));
+  if (state.inspectorRequests.length > 40) {
+    state.inspectorRequests.pop();
+    list.lastElementChild.remove();
+  }
+  updateInspectorCount();
+}
+
+function clearInspector(preservePublic = false) {
+  state.inspectorGeneration += 1;
+  state.inspectorRequests = preservePublic
+    ? state.inspectorRequests.filter((entry) => entry.path === "/" || entry.path.startsWith("/api/auth/"))
+    : [];
+  byId("request-log").replaceChildren(...state.inspectorRequests.map(requestRow));
+  updateInspectorCount();
+}
+
+class RequestError extends Error {
+  constructor(text, status) {
+    super(text);
+    this.status = status;
+  }
+}
+
+async function api(method, path, { body, session = state.session, expect = "json" } = {}) {
+  const started = performance.now();
+  const generation = state.inspectorGeneration;
+  const pathname = path.split("?")[0];
+  const headers = { Accept: expect === "text" ? "text/plain" : "application/json" };
+  if (session) headers.Authorization = `Bearer ${session.token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  let response;
+  let data = null;
+  let format = "text";
+
+  try {
+    const url = new URL(path.slice(1) || "./", window.location.href);
+    response = await fetch(url, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+    });
+    const text = await response.text();
+    if (text) {
+      format = response.headers.get("Content-Type")?.includes("json") ? "json" : "text";
+      data = text;
+      if (format === "json") {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          format = "text";
+        }
+      }
+    }
+  } catch {
+    throw new RequestError("The request could not reach Paper Queue. Try again.");
+  } finally {
+    logRequest({
+      method,
+      path: pathname,
+      status: response?.status,
+      ms: Math.round(performance.now() - started),
+      preview: response ? responsePreview(pathname, data, format, session?.token) : "The request did not complete.",
+    }, generation);
+  }
+
+  if (response.status === 401 && session && isCurrent(session)) {
+    closeSession("Your session ended. Log in to continue.", "error");
+  }
+  if (!response.ok) {
+    const detail = typeof data?.error === "string" ? redactString(data.error, session?.token) : "";
+    throw new RequestError(detail || `The request returned HTTP ${response.status}.`, response.status);
+  }
+  if (response.status !== 204 && format !== expect) {
+    throw new RequestError("Paper Queue returned an unexpected response format.", response.status);
+  }
+  return { data, status: response.status };
+}
+
+function isCurrent(session) {
+  return state.session === session;
+}
+
+function enableDesk(enabled) {
+  byId("authentication").hidden = enabled;
+  byId("signed-out").hidden = enabled;
+  byId("account").hidden = !enabled;
+  byId("refresh").hidden = !enabled;
+  byId("discovery-input").disabled = !enabled;
+  byId("discovery-submit").disabled = !enabled;
+}
+
+function closeSession(text, tone) {
+  clearTimeout(state.session?.timer);
+  state.session = null;
+  state.papers.clear();
+  state.cards.clear();
+  state.results = [];
+  state.pendingImports.clear();
+  state.queueRevision += 1;
+  state.queueRequests += 1;
+  state.statsRequests += 1;
+  byId("account-name").textContent = "";
+  byId("username").value = "";
+  byId("password").value = "";
+  byId("discovery-form").reset();
+  byId("discovery-input").readOnly = false;
+  byId("discovery-submit").textContent = "Search";
+  byId("refresh").disabled = false;
+  byId("logout").disabled = false;
+  byId("paper-groups").replaceChildren();
+  enableDesk(false);
+  renderResults();
+  renderStats();
+  clearInspector(true);
+  message(byId("queue-feedback"), "Log in to see your reading queue.");
+  message(byId("stats-feedback"));
+  message(byId("discovery-feedback"));
+  message(byId("auth-feedback"));
+  message(byId("notice"), text, tone);
+  byId("username").focus();
+}
+
+function setAuthMode(mode) {
+  const register = mode === "register";
+  state.authMode = mode;
+  byId("auth-title").textContent = register ? "Create an account" : "Log in";
+  byId("auth-description").textContent = register ? "Start a private reading queue." : "Open your private queue.";
+  byId("auth-switch").textContent = register ? "Back to log in" : "Create an account";
+  byId("auth-submit").textContent = register ? "Create account" : "Log in";
+  byId("password").autocomplete = register ? "new-password" : "current-password";
+  byId("auth-hint").hidden = !register;
+  byId("password").value = "";
+  message(byId("auth-feedback"));
+}
+
+byId("auth-switch").addEventListener("click", () => {
+  setAuthMode(state.authMode === "login" ? "register" : "login");
+  message(byId("notice"));
+  byId("username").focus();
+});
+
+byId("auth-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { authMode } = state;
+  const pendingControls = [byId("auth-submit"), byId("auth-switch")];
+  pendingControls.forEach((control) => { control.disabled = true; });
+  const body = {
+    username: byId("username").value.trim(),
+    password: byId("password").value,
+  };
+  byId("password").value = "";
+  message(byId("notice"));
+  message(byId("auth-feedback"), authMode === "register" ? "Creating account…" : "Logging in…");
+
+  try {
+    const { data } = await api("POST", `/api/auth/${authMode}`, { body, session: null });
+    if (authMode === "register") {
+      setAuthMode("login");
+      message(byId("auth-feedback"), "Account created. Log in to open your queue.", "success");
+      byId("password").focus();
+      return;
+    }
+
+    const expiry = Date.parse(data?.expires_at);
+    if (typeof data?.token !== "string" || !Number.isFinite(expiry) || expiry <= Date.now()) {
+      throw new RequestError("Paper Queue returned an invalid session.");
+    }
+    const session = { token: data.token, timer: null };
+    state.session = session;
+    session.timer = window.setTimeout(() => {
+      if (isCurrent(session)) closeSession("Your session expired. Log in to continue.", "error");
+    }, Math.min(expiry - Date.now(), 60 * 60 * 1000));
+    byId("account-name").textContent = body.username.toLowerCase();
+    message(byId("auth-feedback"));
+    enableDesk(true);
+    byId("discovery-input").focus();
+    void refreshQueue(session);
+    void refreshStats(session);
+  } catch (error) {
+    const safeMessage = [body.username, body.password].reduce(
+      (text, secret) => secret ? text.split(secret).join("[redacted]") : text,
+      error.message,
+    );
+    message(byId("auth-feedback"), safeMessage, "error");
+    byId("password").focus();
+  } finally {
+    pendingControls.forEach((control) => { control.disabled = false; });
+  }
+});
+
+byId("logout").addEventListener("click", async () => {
+  const session = state.session;
+  if (!session) return;
+  byId("logout").disabled = true;
+  message(byId("notice"), "Logging out…");
+  try {
+    await api("POST", "/api/auth/logout", { session });
+    if (isCurrent(session)) closeSession("Logged out.", "success");
+  } catch (error) {
+    if (isCurrent(session)) message(byId("notice"), error.message, "error");
+  } finally {
+    if (isCurrent(session)) byId("logout").disabled = false;
+  }
+});
+
+byId("clear-inspector").addEventListener("click", () => clearInspector());
+void api("GET", "/", { session: null }).catch(() => {});
+
+function displayTitle(paper) {
+  return typeof paper.title === "string" && paper.title.trim() ? paper.title.trim() : "(untitled)";
+}
+
+function paperDetails(paper) {
+  const title = element("h3", "paper-title", displayTitle(paper));
+  title.title = title.textContent;
+  if (title.textContent.length > 65) title.tabIndex = 0;
+
+  const authors = Array.isArray(paper.authors)
+    ? paper.authors.filter((author) => typeof author === "string" && author.trim())
+    : [];
+  const names = authors.length > 0
+    ? authors.slice(0, 3).join(", ") + (authors.length > 3 ? " et al." : "")
+    : "Author unavailable";
+  const meta = element("p", "paper-meta", [names, paper.year].filter(Boolean).join(" · "));
+  if (authors.length > 3) meta.title = authors.join(", ");
+
+  const content = element("div");
+  content.append(title, meta);
+  if (typeof paper.doi === "string" && paper.doi) {
+    const doi = element("a", "doi", paper.doi);
+    doi.href = "https://doi.org/" + paper.doi.split("/").map(encodeURIComponent).join("/");
+    doi.target = "_blank";
+    doi.rel = "noopener noreferrer";
+    doi.setAttribute("aria-label", `Open DOI ${paper.doi} in a new tab`);
+    content.append(doi);
+  }
+  return content;
+}
+
+function recognizedDoi(value) {
+  return /^(?:10\.\d{4,9}\/|doi:\s*|https?:\/\/(?:dx\.)?doi\.org(?:\/|$))/i.test(value);
+}
+
+function setDiscoveryButton() {
+  const value = byId("discovery-input").value.trim();
+  byId("discovery-submit").textContent = recognizedDoi(value) ? "Import DOI" : "Search";
+}
+
+function renderResults() {
+  const list = byId("search-results");
+  list.replaceChildren();
+  list.hidden = state.results.length === 0;
+  for (const paper of state.results) {
+    const item = element("li", "search-result");
+    const saved = [...state.papers.values()].some((record) => record.doi === paper.doi);
+    const pending = state.pendingImports.has(paper.doi);
+    const save = button(saved ? "Saved" : pending ? "Saving…" : "+ Save");
+    save.disabled = saved || pending;
+    save.setAttribute("aria-label", saved ? `Saved ${displayTitle(paper)}` : `Save ${displayTitle(paper)}`);
+    save.addEventListener("click", () => { void importDoi(paper.doi, state.session); });
+    item.append(paperDetails(paper), save);
+    list.append(item);
+  }
+}
+
+async function importDoi(doi, session) {
+  if (!session || state.pendingImports.has(doi)) return;
+  const restoreFocus = byId("search-results").contains(document.activeElement);
+  state.pendingImports.add(doi);
+  renderResults();
+  message(byId("notice"));
+  message(byId("discovery-feedback"), "Importing from Crossref…");
+
+  try {
+    const { data, status } = await api("POST", "/api/papers", { body: { doi }, session });
+    if (!isCurrent(session)) return;
+    storePaper(data);
+    if (status === 201) {
+      message(byId("discovery-feedback"), "Paper saved to To read.", "success");
+    } else {
+      message(byId("discovery-feedback"), "This paper is already in your queue.", "success");
+    }
+    void refreshStats(session);
+  } catch (error) {
+    if (isCurrent(session)) message(byId("discovery-feedback"), error.message, "error");
+  } finally {
+    if (isCurrent(session)) {
+      state.pendingImports.delete(doi);
+      renderResults();
+      if (restoreFocus && document.activeElement === document.body) byId("discovery-input").focus();
+    }
+  }
+}
+
+byId("discovery-input").addEventListener("input", setDiscoveryButton);
+byId("discovery-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const session = state.session;
+  const input = byId("discovery-input");
+  const query = input.value.trim();
+  if (!session || !query || input.readOnly) return;
+
+  const importMode = recognizedDoi(query);
+  const submit = byId("discovery-submit");
+  input.readOnly = true;
+  submit.disabled = true;
+  submit.textContent = importMode ? "Importing…" : "Searching…";
+  if (importMode) {
+    await importDoi(query, session);
+  } else {
+    state.results = [];
+    renderResults();
+    message(byId("discovery-feedback"), "Searching Crossref…");
+    try {
+      const params = new URLSearchParams({ q: query, rows: "5" });
+      const { data } = await api("GET", `/api/search?${params}`, { session });
+      if (!isCurrent(session)) return;
+      state.results = data.items;
+      renderResults();
+      const count = state.results.length;
+      message(byId("discovery-feedback"), count > 0
+        ? `${count} result${count === 1 ? "" : "s"} from Crossref.`
+        : "No matching papers. Try a different title, author, or topic.");
+    } catch (error) {
+      if (isCurrent(session)) message(byId("discovery-feedback"), error.message, "error");
+    }
+  }
+  if (isCurrent(session)) {
+    input.readOnly = false;
+    submit.disabled = false;
+    setDiscoveryButton();
+  }
+});
+
+function renderStats(data) {
+  for (const status of statuses) {
+    const count = data?.[status.id];
+    byId(`count-${status.id}`).textContent = Number.isInteger(count) ? count : "—";
+  }
+}
+
+async function refreshStats(session) {
+  const requestNumber = ++state.statsRequests;
+  const feedback = byId("stats-feedback");
+  feedback.textContent = "Updating reading totals…";
+
+  try {
+    const { data } = await api("GET", "/api/stats", { session });
+    if (isCurrent(session) && requestNumber === state.statsRequests) {
+      renderStats(data);
+      message(feedback);
+    }
+  } catch (error) {
+    if (isCurrent(session) && requestNumber === state.statsRequests) {
+      renderStats();
+      message(feedback, `Reading totals unavailable. ${error.message}`, "error");
+    }
+  }
+}
+
+async function refreshQueue(session) {
+  const requestNumber = ++state.queueRequests;
+  const revision = state.queueRevision;
+  const refresh = byId("refresh");
+  const feedback = byId("queue-feedback");
+  refresh.disabled = true;
+  message(feedback, "Loading your queue…");
+
+  try {
+    const { data } = await api("GET", "/api/papers", { session });
+    if (!isCurrent(session) || requestNumber !== state.queueRequests) return;
+    if (revision !== state.queueRevision) {
+      void refreshQueue(session);
+      return;
+    }
+    state.papers = new Map(data.items.map((paper) => [paper.id, paper]));
+    renderQueue();
+    renderResults();
+  } catch (error) {
+    if (isCurrent(session) && requestNumber === state.queueRequests) {
+      message(feedback, error.message, "error");
+    }
+  } finally {
+    if (isCurrent(session) && requestNumber === state.queueRequests) refresh.disabled = false;
+  }
+}
+
+function storePaper(paper) {
+  state.papers.set(paper.id, paper);
+  state.queueRevision += 1;
+  renderQueue();
+}
+
+function paperPath(id) {
+  return `/api/papers/${encodeURIComponent(id)}`;
+}
+
+byId("refresh").addEventListener("click", () => {
+  const session = state.session;
+  if (!session) return;
+  void refreshQueue(session);
+  void refreshStats(session);
+});
+
+function renderQueue() {
+  const groups = byId("paper-groups");
+  const activeControl = document.activeElement;
+  const restoreFocus = groups.contains(activeControl);
+  const orderedPapers = [...state.papers.values()].sort(
+    (left, right) => Date.parse(right.created_at) - Date.parse(left.created_at),
+  );
+
+  for (const id of state.cards.keys()) {
+    if (!state.papers.has(id)) state.cards.delete(id);
+  }
+
+  const sections = [];
+  for (const status of statuses) {
+    const papers = orderedPapers.filter((paper) => paper.status === status.id);
+    if (!papers.length) continue;
+    const heading = element("h3", `group-heading ${status.id}`);
+    heading.id = `group-${status.id}`;
+    const glyph = element("span", "", status.symbol);
+    glyph.setAttribute("aria-hidden", "true");
+    heading.append(glyph, document.createTextNode(status.label));
+
+    const list = element("ul", "group-list");
+    for (const paper of papers) {
+      let card = state.cards.get(paper.id);
+      if (!card) {
+        card = createPaperCard(paper);
+        state.cards.set(paper.id, card);
+      }
+      synchronizeCard(card, paper);
+      list.append(card.row);
+    }
+    const section = element("section", "paper-group");
+    section.setAttribute("aria-labelledby", heading.id);
+    section.append(heading, list);
+    sections.push(section);
+  }
+  groups.replaceChildren(...sections);
+  if (restoreFocus && activeControl.isConnected) activeControl.focus({ preventScroll: true });
+  message(byId("queue-feedback"), orderedPapers.length ? "" : "Your queue is empty. Search Crossref or import a DOI above.");
+}
+
+function synchronizeCard(card, paper) {
+  const note = typeof paper.notes === "string" ? paper.notes : "";
+  if (card.notes.value === card.savedNote) card.notes.value = note;
+  card.savedNote = note;
+  card.row.dataset.status = paper.status;
+  card.status.value = paper.status;
+}
+
+function showPanel(card, name) {
+  for (const [key, panel] of Object.entries(card.panels)) {
+    panel.hidden = key !== name;
+    card.toggles[key].setAttribute("aria-expanded", String(key === name));
+  }
+}
+
+async function runPaperAction(card, pendingText, action) {
+  const session = state.session;
+  if (!session || card.pending) return;
+  card.pending = true;
+  const { controls, feedback, row } = card;
+  const activeControl = document.activeElement;
+  row.setAttribute("aria-busy", "true");
+  controls.forEach((control) => { control.disabled = true; });
+  message(feedback, pendingText);
+  const stillOpen = () => isCurrent(session) && state.cards.get(card.id) === card;
+
+  try {
+    await action(session, stillOpen);
+  } catch (error) {
+    if (stillOpen()) {
+      card.status.value = state.papers.get(card.id).status;
+      message(feedback, error.message, "error");
+    }
+  } finally {
+    if (stillOpen()) {
+      card.pending = false;
+      row.removeAttribute("aria-busy");
+      controls.forEach((control) => { control.disabled = false; });
+      if (row.contains(activeControl) && document.activeElement === document.body) activeControl.focus();
+    }
+  }
+}
+
+function createPaperCard(paper) {
+  const row = element("li", "paper-card");
+  const status = element("select");
+  status.setAttribute("aria-label", `Reading status for ${displayTitle(paper)}`);
+  for (const item of statuses) {
+    const option = element("option", "", `${item.symbol} ${item.label}`);
+    option.value = item.id;
+    status.append(option);
+  }
+
+  const toggles = {
+    notes: button("Notes"),
+    bibtex: button("BibTeX"),
+    deletion: button("Delete", "button button-small button-danger"),
+  };
+  const controls = element("div", "paper-controls");
+  controls.append(status, ...Object.values(toggles));
+
+  const notes = element("textarea");
+  notes.rows = 4;
+  notes.maxLength = 2000;
+  notes.value = typeof paper.notes === "string" ? paper.notes : "";
+  const notesLabel = element("label", "", "Reading notes");
+  notesLabel.append(notes);
+  const saveNote = button("Save note", "button button-small button-primary");
+  saveNote.type = "submit";
+  const notesFooter = element("div", "form-footer");
+  notesFooter.append(saveNote);
+  const noteForm = element("form", "paper-editor");
+  noteForm.append(notesLabel, notesFooter);
+
+  const citation = element("textarea");
+  citation.rows = 7;
+  citation.readOnly = true;
+  citation.spellcheck = false;
+  const citationLabel = element("label", "", "BibTeX citation");
+  citationLabel.append(citation);
+  const copy = button("Copy BibTeX");
+  const download = button("Download .bib");
+  const citationFooter = element("div", "form-footer");
+  citationFooter.append(copy, download);
+  const citationPanel = element("div", "paper-editor");
+  citationPanel.append(citationLabel, citationFooter);
+
+  const cancel = button("Cancel");
+  const confirm = button("Confirm delete", "button button-small button-danger");
+  const confirmationFooter = element("div", "form-footer");
+  confirmationFooter.append(cancel, confirm);
+  const confirmation = element("div", "paper-editor");
+  confirmation.append(element("p", "message", "Remove this paper and its notes?"), confirmationFooter);
+
+  const card = {
+    id: paper.id,
+    row,
+    status,
+    notes,
+    savedNote: notes.value,
+    pending: false,
+    toggles,
+    panels: { notes: noteForm, bibtex: citationPanel, deletion: confirmation },
+    controls: [status, ...Object.values(toggles), notes, saveNote, copy, download, cancel, confirm],
+    feedback: element("p", "message"),
+  };
+  card.feedback.setAttribute("role", "status");
+  card.feedback.setAttribute("aria-atomic", "true");
+  for (const [name, panel] of Object.entries(card.panels)) {
+    panel.id = `paper-${paper.id}-${name}`;
+    toggles[name].setAttribute("aria-controls", panel.id);
+  }
+  showPanel(card);
+  row.append(paperDetails(paper), controls, card.feedback, ...Object.values(card.panels));
+  wirePaperCard(card, { noteForm, citation, copy, download, cancel, confirm });
+  return card;
+}
+
+function wirePaperCard(card, { noteForm, citation, copy, download, cancel, confirm }) {
+  const path = paperPath(card.id);
+
+  card.status.addEventListener("change", () => {
+    const status = card.status.value;
+    void runPaperAction(card, "Updating reading status…", async (session, stillOpen) => {
+      const { data } = await api("PATCH", path, { body: { status }, session });
+      if (!stillOpen()) return;
+      storePaper(data);
+      const label = statuses.find((item) => item.id === status).label;
+      message(card.feedback, `Moved to ${label}.`, "success");
+      void refreshStats(session);
+    });
+  });
+
+  card.toggles.notes.addEventListener("click", () => {
+    if (!card.panels.notes.hidden) {
+      showPanel(card);
+      return;
+    }
+    showPanel(card, "notes");
+    card.notes.focus();
+    void runPaperAction(card, "Loading the saved paper…", async (session, stillOpen) => {
+      const { data } = await api("GET", path, { session });
+      if (!stillOpen()) return;
+      storePaper(data);
+      message(card.feedback);
+    });
+  });
+
+  noteForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const notes = card.notes.value;
+    void runPaperAction(card, "Saving note…", async (session, stillOpen) => {
+      const { data } = await api("PATCH", path, { body: { notes }, session });
+      if (!stillOpen()) return;
+      card.savedNote = notes;
+      storePaper(data);
+      message(card.feedback, "Note saved.", "success");
+    });
+  });
+
+  card.toggles.bibtex.addEventListener("click", () => {
+    if (!card.panels.bibtex.hidden) {
+      showPanel(card);
+      return;
+    }
+    void runPaperAction(card, "Preparing BibTeX…", async (session, stillOpen) => {
+      const { data } = await api("GET", `${path}/bibtex`, { expect: "text", session });
+      if (!stillOpen()) return;
+      citation.value = data;
+      showPanel(card, "bibtex");
+      message(card.feedback, "BibTeX citation ready.", "success");
+      citation.focus();
+    });
+  });
+
+  copy.addEventListener("click", async () => {
+    const session = state.session;
+    try {
+      await navigator.clipboard.writeText(citation.value);
+      if (isCurrent(session)) message(card.feedback, "BibTeX copied.", "success");
+    } catch {
+      if (!isCurrent(session)) return;
+      citation.focus();
+      citation.select();
+      message(card.feedback, "Citation selected. Use your keyboard’s copy shortcut.");
+    }
+  });
+
+  download.addEventListener("click", () => {
+    const file = new Blob([citation.value], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(file);
+    const link = element("a");
+    link.href = url;
+    link.download = "paper.bib";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  card.toggles.deletion.addEventListener("click", () => {
+    if (!card.panels.deletion.hidden) {
+      showPanel(card);
+      return;
+    }
+    message(card.feedback);
+    showPanel(card, "deletion");
+    cancel.focus();
+  });
+
+  cancel.addEventListener("click", () => {
+    showPanel(card);
+    card.toggles.deletion.focus();
+  });
+
+  confirm.addEventListener("click", () => {
+    void runPaperAction(card, "Deleting paper…", async (session, stillOpen) => {
+      await api("DELETE", path, { session });
+      if (!stillOpen()) return;
+      state.papers.delete(card.id);
+      state.queueRevision += 1;
+      renderQueue();
+      renderResults();
+      message(byId("notice"), "Paper removed from your queue.", "success");
+      byId("queue-title").focus();
+      void refreshStats(session);
+    });
+  });
+}
