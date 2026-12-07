@@ -132,6 +132,14 @@ Crossref limits each anonymous client to one request at a time, or three in the 
 & .\.venv\Scripts\python.exe scripts\load_test.py --base-url $BaseUrl --users 10
 ```
 
+Measured against the live service on 7 December 2026 from a single client machine:
+
+| Deployment | Readers | Requests | Errors | Median | 95th percentile |
+| --- | --- | --- | --- | --- | --- |
+| Before: 2 instances, 1 request each, no cache | 10 | 91 | one `503` on a Crossref search | 1,620 ms | 4,283 ms |
+| After: 5 instances, 20 requests each, shared cache and slots | 10 | 91 | none | 386 ms | 1,548 ms |
+| After | 25 | 226 | none | 345 ms | 3,132 ms |
+
 ## Run locally
 
 Requirements are Python 3.13 and a Google Cloud project with an existing Firestore Native database. Sign in locally with Application Default Credentials if you want local routes to use that database.
