@@ -1,0 +1,29 @@
+"""Verify the browser entry point and the policies that protect it."""
+
+import unittest
+
+from main import app
+
+
+class UiTest(unittest.TestCase):
+    """Keep the browser workspace separate from the existing health endpoint."""
+
+    def test_app_has_a_restrictive_content_security_policy(self):
+        """Require externally loaded same-origin scripts and prohibit framing."""
+        with app.test_client().get('/app') as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.mimetype, 'text/html')
+            self.assertIn(b'Paper Queue', response.data)
+            policy = response.headers['Content-Security-Policy']
+            self.assertIn("default-src 'none'", policy)
+            self.assertIn("script-src 'self'", policy)
+            self.assertIn("connect-src 'self'", policy)
+            self.assertIn("frame-ancestors 'none'", policy)
+            self.assertNotIn('unsafe-inline', policy)
+
+    def test_app_assets_are_served_from_the_same_origin(self):
+        """Check that both local resources are packaged with the Flask service."""
+        for name, mimetype in [('app.css', 'text/css'), ('app.js', 'javascript')]:
+            with self.subTest(name=name), app.test_client().get(f'/static/paper-queue/{name}') as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(mimetype, response.mimetype)

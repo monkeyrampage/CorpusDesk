@@ -93,7 +93,7 @@ def run(base_url, pause):
     stats('Alice', a, to_read=1)
     call('Alice', 'GET', path, 200, token=a)
     citation = call('Alice', 'GET', f'{path}/bibtex', 200, token=a)
-    assert citation.headers['Content-Type'].split(';')[0] in ('application/x-bibtex', 'text/plain')
+    assert citation.headers['Content-Type'].split(';')[0] == 'application/x-bibtex'
     assert citation.text.lstrip().startswith('@')
     assert citation.headers['Content-Disposition'].startswith('attachment;')
     note = f'Alice reviewed this paper ({suffix})'

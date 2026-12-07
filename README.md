@@ -2,7 +2,7 @@
 
 Paper Queue is a private research reading list for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, import a paper by DOI, add reading notes, track your progress, and export a BibTeX citation. Reimporting an existing paper returns the saved copy and preserves your notes and status. Open `/app` on the service origin to use the browser interface.
 
-[Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
+[Open Paper Queue](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) · [Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
 
 ## Architecture
 

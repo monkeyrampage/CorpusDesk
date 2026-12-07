@@ -4,5 +4,4 @@ __pycache__/
 .env
 *.json
 test_*.py
-preflight.py
 scripts/

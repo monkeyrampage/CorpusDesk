@@ -20,6 +20,12 @@ def health():
     return {'status': 'ok', 'commit': os.environ.get('BUILD_SHA')}
 
 
+@app.get('/app')
+def workspace():
+    """Serve the browser workspace separately from the health endpoint."""
+    return app.send_static_file('paper-queue/index.html')
+
+
 @app.errorhandler(HTTPException)
 def json_error(error):
     """Return consistent JSON while retaining headers such as Allow on a 405."""
@@ -32,9 +38,17 @@ def json_error(error):
 
 
 @app.after_request
-def prevent_api_caching(response):
-    """Keep bearer tokens and private results out of shared HTTP caches."""
+def protect_responses(response):
+    """Protect private responses and limit the browser workspace to local assets."""
+    response.headers['X-Content-Type-Options'] = 'nosniff'
     if request.path.startswith('/api/'):
+        response.headers['Cache-Control'] = 'no-store'
+    if response.mimetype == 'text/html':
+        response.headers['Content-Security-Policy'] = (
+            "default-src 'none'; script-src 'self'; style-src 'self'; "
+            "connect-src 'self'; img-src 'self'; base-uri 'none'; "
+            "form-action 'self'; frame-ancestors 'none'"
+        )
         response.headers['Cache-Control'] = 'no-store'
     return response
 
