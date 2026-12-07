@@ -64,7 +64,7 @@ def run(base_url, pause):
     show({'status': health['status'], 'commit': health.get('commit')})
     page = call('Public', 'GET', '/app', 200)
     assert page.headers['Content-Type'].split(';')[0] == 'text/html'
-    assert 'Paper Queue' in page.text
+    assert '<title>CorpusDesk</title>' in page.text
     call('Public', 'GET', '/api/papers', 401)
     call('Public', 'GET', '/api/stats', 401)
     call('Alice', 'POST', '/api/auth/register', 201, body=alice)

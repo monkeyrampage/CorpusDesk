@@ -1,4 +1,4 @@
-"""Fetch and normalize the Crossref metadata used by Paper Queue."""
+"""Fetch and normalize the Crossref metadata used by CorpusDesk."""
 
 from contextlib import contextmanager
 import os
@@ -43,7 +43,7 @@ def normalize_doi(value):
 def crossref_response(path, params=None, *, allow_missing=False, accept=None, stream=False):
     """Call the fixed upstream host and convert transport failures to API errors."""
     params = dict(params or {})
-    agent = 'PaperQueue/1.0'
+    agent = 'CorpusDesk/1.0'
     if contact := os.environ.get('CROSSREF_MAILTO'):
         agent += f' (mailto:{contact})'
         params['mailto'] = contact

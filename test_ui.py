@@ -13,7 +13,7 @@ class UiTest(unittest.TestCase):
         with app.test_client().get('/app') as response:
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.mimetype, 'text/html')
-            self.assertIn(b'Paper Queue', response.data)
+            self.assertIn(b'<title>CorpusDesk</title>', response.data)
             policy = response.headers['Content-Security-Policy']
             self.assertIn("default-src 'none'", policy)
             self.assertIn("script-src 'self'", policy)

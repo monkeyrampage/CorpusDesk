@@ -151,7 +151,7 @@ async function api(method, path, { body, session = state.session, expect = "json
       }
     }
   } catch {
-    throw new RequestError("The request could not reach Paper Queue. Try again.");
+    throw new RequestError("The request could not reach CorpusDesk. Try again.");
   } finally {
     logRequest({
       method,
@@ -170,7 +170,7 @@ async function api(method, path, { body, session = state.session, expect = "json
     throw new RequestError(detail || `The request returned HTTP ${response.status}.`, response.status);
   }
   if (response.status !== 204 && format !== expect) {
-    throw new RequestError("Paper Queue returned an unexpected response format.", response.status);
+    throw new RequestError("CorpusDesk returned an unexpected response format.", response.status);
   }
   return { data, status: response.status };
 }
@@ -262,7 +262,7 @@ byId("auth-form").addEventListener("submit", async (event) => {
 
     const expiry = Date.parse(data?.expires_at);
     if (typeof data?.token !== "string" || !Number.isFinite(expiry) || expiry <= Date.now()) {
-      throw new RequestError("Paper Queue returned an invalid session.");
+      throw new RequestError("CorpusDesk returned an invalid session.");
     }
     const session = { token: data.token, timer: null };
     state.session = session;

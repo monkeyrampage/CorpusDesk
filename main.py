@@ -1,4 +1,4 @@
-"""Flask application entry point for Paper Queue."""
+"""Flask application entry point for CorpusDesk."""
 
 import os
 

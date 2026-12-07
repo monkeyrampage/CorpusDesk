@@ -1,8 +1,8 @@
-# Paper Queue
+# CorpusDesk
 
-Paper Queue is a private research reading list for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, import a paper by DOI, add reading notes, track your progress, and export a BibTeX citation. Reimporting an existing paper returns the saved copy and preserves your notes and status. Open `/app` on the service origin to use the browser interface.
+CorpusDesk is a private workspace for scholarly literature, built for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, import a paper by DOI, organize your reading, and export BibTeX citations. Reimporting a paper preserves your notes and reading status.
 
-[Open Paper Queue](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) · [Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
+[Open CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) · [Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
 
 ## Architecture
 
@@ -137,7 +137,7 @@ This sequence takes about 13 minutes. Open Firestore and sign in with a disposab
 
 | Time | What to show |
 | --- | --- |
-| 0:00–1:00 | Introduce Paper Queue, the group number, and each member's full name and student ID. Open the browser app over HTTPS, then compare the root health response's commit to `git log -1 --format=%H`. |
+| 0:00–1:00 | Introduce CorpusDesk, the group number, and each member's full name and student ID. Open the browser app over HTTPS, then compare the root health response's commit to `git log -1 --format=%H`. |
 | 1:00–3:30 | Use the browser's API inspector to show a Crossref search returning a DOI, title, authors, and year. In the terminal, show one sampled Crossref search response. |
 | 3:30–6:30 | Step through import `201` with `Location`, the saved paper and BibTeX `200`, and the notes and status update. |
 | 6:30–8:30 | At the smoke test's Firestore pause after the update, show its paper document, notes, and status. Show the account subcollection and the session document ID format and expiry. Resume to show the repeat import returning `200` with the preserved note and the count moving from `to_read` to `reading`. |
@@ -150,5 +150,5 @@ This sequence takes about 13 minutes. Open Firestore and sign in with a disposab
 - `db.py` shares the Firestore SDK client. `auth.py` implements accounts and bearer tokens.
 - `papers.py` implements account-scoped CRUD. `crossref.py` handles the provider and DOI normalization.
 - `scripts/smoke_test.py` drives the live checks. `test_api.py` and `test_health.py` verify local API contracts.
-- The password workflow follows the [Flask tutorial](https://flask.palletsprojects.com/en/stable/tutorial/views/) pattern. Paper Queue uses its own Firestore-backed bearer session and document ownership implementation.
+- The password workflow follows the [Flask tutorial](https://flask.palletsprojects.com/en/stable/tutorial/views/) pattern. CorpusDesk uses its own Firestore-backed bearer session and document ownership implementation.
 - The deployment and SDK usage follow [Google Cloud's Flask quickstart](https://docs.cloud.google.com/run/docs/quickstarts/build-and-deploy/deploy-python-service) and [Firestore Python examples](https://github.com/GoogleCloudPlatform/python-docs-samples/blob/main/firestore/cloud-client/snippets.py). Metadata comes from the [Crossref REST API](https://api.crossref.org/).
