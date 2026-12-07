@@ -59,9 +59,12 @@ def run(base_url, pause, intake=False):
 
     section('Cloud Run and Option 2 | HTTPS and hashed authentication')
     print(f'  Browser demo: {base_url}/app', flush=True)
-    health = call('Public', 'GET', '/', 200).json()
+    root = call('Public', 'GET', '/', 200)
+    health = root.json()
     assert health['status'] == 'ok'
-    show({'status': health['status'], 'commit': health.get('commit')})
+    assert 'max-age=' in root.headers['Strict-Transport-Security']
+    show({'status': health['status'], 'commit': health.get('commit'),
+          'hsts': root.headers['Strict-Transport-Security']})
     page = call('Public', 'GET', '/app', 200)
     assert page.headers['Content-Type'].split(';')[0] == 'text/html'
     assert '<title>CorpusDesk</title>' in page.text
@@ -120,6 +123,13 @@ def run(base_url, pause, intake=False):
                   body={'status': 'reading', 'notes': note}).json()
     assert update['status'] == 'reading' and update['notes'] == note
     show(paper_excerpt(update))
+    tagged = call('Alice', 'PATCH', path, 200, token=a,
+                  body={'tags': ['Thesis', 'cloud-2026', 'thesis']}).json()
+    assert tagged['tags'] == ['thesis', 'cloud-2026']
+    call('Alice', 'PATCH', path, 400, token=a, body={'tags': ['not a tag!']})
+    by_tag = call('Alice', 'GET', '/api/papers', 200, token=a, params={'tag': 'thesis'}).json()['items']
+    assert [item['id'] for item in by_tag] == [paper['id']]
+    show({'tags': tagged['tags'], 'tag_filter_matches': len(by_tag)})
 
     section('Cloud database | persisted notes, status, and repeat import')
     print(f'  Firestore: open the Alice account with papers/{paper["id"]}', flush=True)
@@ -165,7 +175,42 @@ def run(base_url, pause, intake=False):
     call('Alice', 'POST', '/api/auth/logout', 204, token=a)
     call('Alice', 'GET', '/api/papers', 401, token=a)
     call('Alice', 'GET', f'{path}/bibtex', 401, token=a)
-    call('Bob', 'POST', '/api/auth/logout', 204, token=b)
+
+    section('Option 2 | failed-login lockout')
+    guesser = {'username': f'nobody_{suffix}'}
+    for _ in range(5):
+        call('Attacker', 'POST', '/api/auth/login', 401, body={**guesser, 'password': token_urlsafe(16)})
+    locked = call('Attacker', 'POST', '/api/auth/login', 429, body={**guesser, 'password': token_urlsafe(16)})
+    show({'error': locked.json()['error'], 'retry_after_seconds': int(locked.headers['Retry-After'])})
+
+    section('Option 2 | password change revokes every session')
+    first = call('Alice', 'POST', '/api/auth/login', 200, body=alice).json()['token']
+    second = call('Alice', 'POST', '/api/auth/login', 200, body=alice).json()['token']
+    show(call('Alice', 'GET', '/api/auth/session', 200, token=first).json())
+    replacement = token_urlsafe(24)
+    call('Alice', 'POST', '/api/auth/password', 403, token=first,
+         body={'current_password': token_urlsafe(16), 'new_password': replacement})
+    call('Alice', 'POST', '/api/auth/password', 204, token=first,
+         body={'current_password': alice['password'], 'new_password': replacement})
+    call('Alice', 'GET', '/api/papers', 401, token=first)
+    call('Alice', 'GET', '/api/papers', 401, token=second)
+    call('Alice', 'POST', '/api/auth/login', 401, body=alice)
+    alice['password'] = replacement
+    a = call('Alice', 'POST', '/api/auth/login', 200, body=alice).json()['token']
+
+    section('Option 2 | sign out everywhere')
+    other = call('Bob', 'POST', '/api/auth/login', 200, body=bob).json()['token']
+    call('Bob', 'POST', '/api/auth/logout-all', 204, token=b)
+    call('Bob', 'GET', '/api/papers', 401, token=b)
+    call('Bob', 'GET', '/api/papers', 401, token=other)
+    b = call('Bob', 'POST', '/api/auth/login', 200, body=bob).json()['token']
+
+    section('Option 2 | delete the disposable accounts')
+    call('Alice', 'DELETE', '/api/auth/account', 403, token=a, body={'password': token_urlsafe(16)})
+    call('Alice', 'DELETE', '/api/auth/account', 204, token=a, body={'password': alice['password']})
+    call('Alice', 'GET', '/api/papers', 401, token=a)
+    call('Alice', 'POST', '/api/auth/login', 401, body=alice)
+    call('Bob', 'DELETE', '/api/auth/account', 204, token=b, body={'password': bob['password']})
     print(f'Passed all {counter} HTTP checks against {base_url}.')
 
 
