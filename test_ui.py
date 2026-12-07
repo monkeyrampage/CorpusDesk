@@ -27,6 +27,12 @@ class UiTest(unittest.TestCase):
         """Check that the local resources are packaged with the Flask service."""
         assets = [('app.css', 'text/css'), ('app.js', 'javascript'), ('intake.js', 'javascript')]
         for name, mimetype in assets:
-            with self.subTest(name=name), app.test_client().get(f'/static/paper-queue/{name}') as response:
+            with self.subTest(name=name), app.test_client().get(f'/assets/corpusdesk/{name}') as response:
                 self.assertEqual(response.status_code, 200)
                 self.assertIn(mimetype, response.mimetype)
+                self.assertEqual(response.headers['X-Content-Type-Options'], 'nosniff')
+
+    def test_old_framework_static_path_no_longer_serves_the_workspace(self):
+        """Prevent the default static handler from bypassing our headers."""
+        response = app.test_client().get('/static/paper-queue/app.js')
+        self.assertEqual(response.status_code, 404)

@@ -8,7 +8,9 @@ from werkzeug.exceptions import HTTPException
 from auth import auth
 from papers import papers
 
-app = Flask(__name__)
+# Use a separate directory and URL so the outer Functions Framework's default
+# static handler cannot serve workspace assets before the response hooks run.
+app = Flask(__name__, static_folder='web', static_url_path='/assets')
 app.config['MAX_CONTENT_LENGTH'] = 32 * 1024
 app.register_blueprint(auth)
 app.register_blueprint(papers)
@@ -23,7 +25,7 @@ def health():
 @app.get('/app')
 def workspace():
     """Serve the browser workspace separately from the health endpoint."""
-    return app.send_static_file('paper-queue/index.html')
+    return app.send_static_file('corpusdesk/index.html')
 
 
 @app.errorhandler(HTTPException)

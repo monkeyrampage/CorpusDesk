@@ -117,6 +117,8 @@ $BaseUrl = gcloud functions describe paper-queue-api --gen2 --project=$ProjectId
 
 Public ingress permits requests to reach Flask. Application routes enforce bearer tokens and ownership. Use the Cloud Run service URL printed by the final command as the base URL so relative `Location` headers work directly. The public health response reports the deployed Git commit.
 
+The Cloud Run resource is named `paper-queue-api` because the project was first deployed as Paper Queue. The public app is CorpusDesk.
+
 Enable expiration cleanup for the session collection group in the default Firestore database.
 
 ```powershell
@@ -141,6 +143,9 @@ Omit `--pause` for a continuous acceptance run. Add `--intake` to check that jou
 | Option 2, HTTPS | Open the Cloud Run HTTPS URL and perform the live requests over TLS. |
 | Option 2, hashed authentication | Show the scrypt call and token digest lookup in `auth.py`, wrong-password rejection, and revocation at logout. |
 | Option 2, account access management | Bob gets `404` for Alice's paper and its citation. His separate queue has its own counts, and a revoked token gets `401`. |
+| Option 2, database role-based access | Show the runtime service account's `roles/datastore.user` grant in Google Cloud IAM. It uses its attached identity without a user-managed key. Anonymous Firestore access returns `403`. [Firestore IAM roles](https://docs.cloud.google.com/firestore/native/docs/security/iam) |
+
+The Firestore IAM grant controls which cloud identity can access the database. Flask checks each user's session and restricts every paper lookup to that user's queue.
 
 ### Optional recording walkthrough
 
@@ -152,7 +157,7 @@ This sequence takes about 13 minutes. Open Firestore and sign in with a disposab
 | 1:00–3:30 | Screen a journal or run a regular Crossref search. Use the browser inspector to show a candidate's DOI, title, authors, and year. |
 | 3:30–6:30 | Step through import `201` with `Location`, the saved paper and BibTeX `200`, and the notes and status update. |
 | 6:30–8:30 | At the smoke test's Firestore pause after the update, show its paper document, notes, and status. Show the account subcollection and the session document ID format and expiry. Resume to show the repeat import returning `200` with the preserved note and the count moving from `to_read` to `reading`. |
-| 8:30–12:00 | Show the HTTPS origin, the scrypt and digest calls in `auth.py`, wrong-password rejection, Bob's cross-account `404` responses, and both queues' counts. Show delete `204` followed by read `404` and logout `204` followed by `401`. |
+| 8:30–12:00 | Show the HTTPS origin, the scrypt and digest calls in `auth.py`, wrong-password rejection, Bob's cross-account `404` responses, and both queues' counts. Briefly show the runtime account's Firestore role on the IAM page. Show delete `204` followed by read `404` and logout `204` followed by `401`. |
 | 12:00–13:00 | Show the README API and data-model tables and the source modules for the documented behavior. |
 
 ## Files and references
@@ -160,6 +165,7 @@ This sequence takes about 13 minutes. Open Firestore and sign in with a disposab
 - `main.py` wires the Flask application, JSON errors, and Cloud Run functions entry point.
 - `db.py` shares the Firestore SDK client. `auth.py` implements accounts and bearer tokens.
 - `papers.py` implements account-scoped CRUD and shortlist routes. `crossref.py` handles provider calls and DOI normalization.
-- `scripts/smoke_test.py` drives the live checks. `test_api.py` and `test_health.py` verify local API contracts.
+- `web/corpusdesk/` contains the same-origin browser workspace and intake controls.
+- `scripts/smoke_test.py` drives the live checks. The `test_*.py` modules verify local API contracts and browser asset serving.
 - The password workflow follows the [Flask tutorial](https://flask.palletsprojects.com/en/stable/tutorial/views/) pattern. CorpusDesk uses its own Firestore-backed bearer session and document ownership implementation.
 - The deployment and SDK usage follow [Google Cloud's Flask quickstart](https://docs.cloud.google.com/run/docs/quickstarts/build-and-deploy/deploy-python-service) and [Firestore Python examples](https://github.com/GoogleCloudPlatform/python-docs-samples/blob/main/firestore/cloud-client/snippets.py). Metadata comes from the [Crossref REST API](https://api.crossref.org/).

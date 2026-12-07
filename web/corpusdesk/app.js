@@ -747,7 +747,8 @@ function wirePaperCard(card, { noteForm, citation, copy, download, cancel, confi
     const url = URL.createObjectURL(file);
     const link = element("a");
     link.href = url;
-    link.download = "paper.bib";
+    const key = state.papers.get(card.id)?.doi || card.id;
+    link.download = `${key.replace(/[^a-z\d._-]+/gi, "-").slice(0, 100)}.bib`;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   });

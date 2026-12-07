@@ -16,6 +16,7 @@ AUTHORIZATION = {'Authorization': f'Bearer {"t" * 43}'}
 
 
 def upstream_response(request, message=None, *, status=200):
+    """Build the JSON response the Crossref client expects at its HTTP boundary."""
     response = requests.Response()
     response.status_code = status
     response.headers['Content-Type'] = 'application/json'
@@ -26,13 +27,17 @@ def upstream_response(request, message=None, *, status=200):
 
 
 def article(doi, title):
+    """Provide a minimal scholarly work with a journal name and article type."""
     return {'DOI': doi, 'title': [title], 'author': [{'given': 'Ada', 'family': 'Lee'}],
             'issued': {'date-parts': [[2023, 6, 2]]}, 'container-title': ['Systems Research'],
             'type': 'journal-article'}
 
 
 class IntakeTest(TestCase):
+    """Verify authenticated journal screening and read-only shortlist preview."""
+
     def setUp(self):
+        """Use separate stubs for the session lookup and paper collection."""
         self.client = app.test_client()
         session_db = Mock()
         session = session_db.collection.return_value.document.return_value.get.return_value
@@ -46,6 +51,7 @@ class IntakeTest(TestCase):
         self.enterContext(patch('papers.get_db', return_value=self.queue_db))
 
     def test_intake_routes_require_bearer_token(self):
+        """Reject anonymous intake requests before contacting Crossref."""
         with patch('requests.adapters.HTTPAdapter.send') as send:
             responses = [self.client.get('/api/journals?q=systems'),
                          self.client.get('/api/journals/0164-1212/works'),
@@ -56,6 +62,7 @@ class IntakeTest(TestCase):
             self.assertEqual(response.headers['WWW-Authenticate'], 'Bearer')
 
     def test_journal_lookup_returns_selectable_issns(self):
+        """Return journal matches with an ISSN usable by the screening route."""
         def send(request, **kwargs):
             outbound = urlsplit(request.url)
             self.assertEqual((outbound.scheme, outbound.netloc, outbound.path),
@@ -78,6 +85,7 @@ class IntakeTest(TestCase):
         ]})
 
     def test_journal_screen_applies_provider_filters_and_title_exclusions(self):
+        """Check provider filters and exclusions across complete titles."""
         def send(request, **kwargs):
             outbound = urlsplit(request.url)
             self.assertEqual(outbound.path, '/journals/0164-1212/works')
@@ -108,6 +116,7 @@ class IntakeTest(TestCase):
         }]})
 
     def test_title_screen_does_not_backfill_beyond_first_twenty_provider_results(self):
+        """Apply the result cap before excluding papers by title."""
         def send(request, **kwargs):
             outbound = urlsplit(request.url)
             self.assertEqual(outbound.path, '/journals/1234-567X/works')
@@ -126,6 +135,7 @@ class IntakeTest(TestCase):
         self.assertEqual(response.get_json(), {'items': []})
 
     def test_rejects_invalid_journal_inputs_without_contacting_provider(self):
+        """Validate journal inputs locally before requesting metadata."""
         for path, params in [('/api/journals', {'q': ' '}),
                              ('/api/journals', {'q': 'a' * 201}),
                              ('/api/journals/invalid/works', {}),
@@ -139,6 +149,7 @@ class IntakeTest(TestCase):
                 send.assert_not_called()
 
     def test_doi_preview_preserves_order_and_returns_partial_failures(self):
+        """Keep successful candidates when neighboring inputs are invalid or unavailable."""
         def send(request, **kwargs):
             outbound = urlsplit(request.url)
             self.assertEqual((outbound.scheme, outbound.netloc), ('https', 'api.crossref.org'))
@@ -175,6 +186,7 @@ class IntakeTest(TestCase):
         self.assertEqual(outgoing.call_count, 4)
 
     def test_doi_preview_limits_raw_inputs_before_any_provider_call(self):
+        """Enforce input limits before deduplication or external lookups."""
         for body in [{'dois': ['10.1000/one'] * 11}, {'dois': '10.1000/one'},
                      {'dois': ['10.1000/one'], 'extra': True}]:
             with self.subTest(body=body):
@@ -208,6 +220,7 @@ class IntakeTest(TestCase):
         outgoing.assert_not_called()
 
     def test_doi_preview_accepts_ten_unique_inputs(self):
+        """Preview the maximum permitted batch in the original input order."""
         def send(request, **kwargs):
             number = urlsplit(request.url).path.rsplit('%2F', 1)[-1]
             return upstream_response(request, article(f'10.1000/{number}', f'Paper {number}'))

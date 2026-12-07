@@ -20,6 +20,7 @@ AUTHORIZATION = {'Authorization': f'Bearer {TOKEN}'}
 
 
 def upstream_response(request, *, status=200, body=BIBTEX, content_type='application/x-bibtex', **kwargs):
+    """Build a streamed provider response without opening a network connection."""
     response = requests.Response()
     response.status_code = status
     response.headers['Content-Type'] = content_type
@@ -30,7 +31,10 @@ def upstream_response(request, *, status=200, body=BIBTEX, content_type='applica
 
 
 class ExtensionTest(TestCase):
+    """Check the private counts and export contracts at the HTTP boundary."""
+
     def setUp(self):
+        """Give each case an authenticated test client with an expiring session."""
         self.client = app.test_client()
         self.bibtex_path = f'/api/papers/{PAPER_ID}/bibtex'
         session_db = Mock()
@@ -42,6 +46,7 @@ class ExtensionTest(TestCase):
         self.enterContext(patch('auth.get_db', return_value=session_db))
 
     def saved_record(self, value=None):
+        """Stub each account's document independently to expose wrong-owner reads."""
         database = Mock()
         database.collection('accounts').document.side_effect = {
             'alice': Mock(), 'bob': Mock(),
@@ -55,6 +60,7 @@ class ExtensionTest(TestCase):
         self.enterContext(patch('papers.get_db', return_value=database))
 
     def test_extensions_require_authentication(self):
+        """Challenge anonymous requests to both private endpoints."""
         for path in [self.bibtex_path, '/api/stats']:
             with self.subTest(path=path):
                 response = self.client.get(path)
@@ -62,6 +68,7 @@ class ExtensionTest(TestCase):
                 self.assertEqual(response.headers['Cache-Control'], 'no-store')
 
     def test_foreign_paper_does_not_contact_crossref(self):
+        """Reject a foreign paper ID before requesting its citation."""
         self.saved_record()
         with patch('requests.adapters.HTTPAdapter.send') as send:
             response = self.client.get(self.bibtex_path, headers=AUTHORIZATION)
@@ -69,6 +76,7 @@ class ExtensionTest(TestCase):
         send.assert_not_called()
 
     def test_bibtex_negotiates_saved_doi_without_forwarding_credentials(self):
+        """Fetch the saved DOI as BibTeX without sharing the session token."""
         self.saved_record({'doi': '10.1000/example/part?x#y'})
         with (
             patch('requests.sessions.get_netrc_auth', return_value=('user', 'secret')),
@@ -87,6 +95,7 @@ class ExtensionTest(TestCase):
         self.assertNotIn('Authorization', outbound.headers)
 
     def test_bibtex_does_not_follow_provider_redirects(self):
+        """Keep citation requests on the configured Crossref host."""
         self.saved_record({'doi': '10.1000/example'})
 
         def redirect(request, **kwargs):
@@ -100,6 +109,7 @@ class ExtensionTest(TestCase):
         send.assert_called_once()
 
     def test_bibtex_rejects_invalid_and_oversized_provider_payloads(self):
+        """Reject non-BibTeX content and citations over the response budget."""
         self.saved_record({'doi': '10.1000/example'})
         for case, body, content_type in [
             ('wrong media type', b'<html>Invalid</html>', 'text/html'),
@@ -117,6 +127,7 @@ class ExtensionTest(TestCase):
                 self.assertEqual(response.get_json()['status'], 502)
 
     def test_stats_uses_only_status_filtered_counts_under_the_current_account(self):
+        """Inspect outgoing Firestore count requests for path and status scope."""
         database = firestore.Client(project='test-project', credentials=AnonymousCredentials())
         self.addCleanup(database.close)
         statuses = {'to_read': 4, 'reading': 0, 'read': 2}
@@ -151,6 +162,7 @@ class ExtensionTest(TestCase):
         self.assertCountEqual(requested, ['to_read', 'reading', 'read'])
 
     def test_crossref_upstream_failures_preserve_safe_status_codes(self):
+        """Translate missing documents and provider outages into API statuses."""
         self.saved_record({'doi': '10.1000/example'})
         for path in ['/api/search?q=reading', self.bibtex_path]:
             for failure in [requests.Timeout('upstream timed out'), 429, 502]:
@@ -171,6 +183,7 @@ class ExtensionTest(TestCase):
                     self.assertNotIn(b'private internal failure', response.data)
 
     def test_search_rejects_invalid_crossref_json(self):
+        """Report malformed provider metadata as a bad-gateway response."""
         def send(request, **kwargs):
             return upstream_response(request, body=b'invalid JSON', content_type='application/json')
 
