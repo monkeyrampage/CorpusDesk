@@ -41,7 +41,9 @@ class IntakeTest(TestCase):
             'user': 'alice', 'expires_at': datetime.now(UTC) + timedelta(minutes=5),
         }.__getitem__
         self.enterContext(patch('auth.get_db', return_value=session_db))
-        self.enterContext(patch('papers.get_db', side_effect=AssertionError('Queue was accessed')))
+        self.queue_db = Mock()
+        self.queue_db.get_all.return_value = []
+        self.enterContext(patch('papers.get_db', return_value=self.queue_db))
 
     def test_intake_routes_require_bearer_token(self):
         with patch('requests.adapters.HTTPAdapter.send') as send:
@@ -180,6 +182,30 @@ class IntakeTest(TestCase):
                     response = self.client.post('/api/papers/preview', headers=AUTHORIZATION, json=body)
                 self.assertEqual(response.status_code, 400)
                 send.assert_not_called()
+
+    def test_preview_reuses_the_current_accounts_saved_metadata(self):
+        """Keep a saved candidate available without returning private annotations."""
+        snapshot = Mock(exists=True)
+        snapshot.to_dict.return_value = {
+            'doi': '10.1000/saved', 'title': 'Saved metadata', 'authors': [], 'year': 2023,
+            'url': 'https://doi.org/10.1000/saved', 'source': 'Crossref',
+            'notes': 'Private annotation', 'status': 'reading',
+        }
+        self.queue_db.get_all.return_value = [snapshot]
+        with patch('requests.adapters.HTTPAdapter.send') as outgoing:
+            response = self.client.post('/api/papers/preview', headers=AUTHORIZATION,
+                                        json={'dois': ['10.1000/SAVED']})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {'items': [{
+            'doi': '10.1000/saved', 'title': 'Saved metadata', 'authors': [], 'year': 2023,
+            'url': 'https://doi.org/10.1000/saved', 'source': 'Crossref',
+        }], 'errors': [], 'duplicates': 0})
+        self.queue_db.get_all.assert_called_once()
+        accounts = self.queue_db.collection.return_value
+        self.queue_db.collection.assert_called_once_with('accounts')
+        accounts.document.assert_called_once_with('alice')
+        accounts.document.return_value.collection.assert_called_once_with('papers')
+        outgoing.assert_not_called()
 
     def test_doi_preview_accepts_ten_unique_inputs(self):
         def send(request, **kwargs):

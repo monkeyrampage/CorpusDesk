@@ -8,7 +8,7 @@ CorpusDesk is a private workspace for scholarly literature, built for the DSAI 5
 
 After logging in, open **Screen a journal**, look up its title, and select the journal by its ISSN. Enter a topic, publication date range, or comma-separated title phrases to exclude. CorpusDesk searches up to 20 journal articles in Crossref for that screening run. Read the candidate metadata and use the DOI links to check the papers before selecting what to save. Topic relevance comes from Crossref's metadata search, and title exclusions apply to the returned results.
 
-To use a shortlist from a research agent, ask for one bare DOI or `doi.org` link per line. Paste up to 10 in **Review a DOI shortlist**, preview the Crossref matches and any lookup errors, then select the papers to save. Both modes keep candidates separate from your reading queue until you choose **Save selected**. A paper already in your queue keeps its reading status and notes.
+To use a shortlist from a research agent, ask for one bare DOI or `doi.org` link per line. Paste up to 10 in **Review a DOI shortlist**, preview the matches and any lookup errors, then select the papers to save. Preview reuses your saved bibliographic metadata and looks up new DOIs in Crossref. Both modes keep candidates separate from your reading queue until you choose **Save selected**. A paper already in your queue keeps its reading status and notes.
 
 ## Architecture
 

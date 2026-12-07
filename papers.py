@@ -121,39 +121,57 @@ def fetch_preview(app, doi):
         return crossref.fetch(doi, include_publication=True)
 
 
+def saved_previews(dois):
+    """Reuse this account's saved metadata without returning reading state or notes."""
+    if not dois:
+        return {}
+    fields = ('doi', 'title', 'authors', 'year', 'url', 'source', 'journal', 'type')
+    documents = [reference_for(doi) for doi in dois]
+    results = {}
+    for snapshot in get_db().get_all(documents):
+        if snapshot.exists:
+            record = snapshot.to_dict()
+            if record.get('doi') in dois:
+                results[record['doi']] = {field: record[field] for field in fields if field in record}
+    return results
+
+
 @papers.post('/papers/preview')
 @login_required
 def preview():
-    """Resolve up to ten DOI inputs with per-input errors and no queue access."""
+    """Resolve up to ten DOI inputs with per-input errors and no queue writes."""
     data = json_object()
     inputs = data.get('dois')
     if set(data) != {'dois'} or not isinstance(inputs, list) or len(inputs) > PREVIEW_LIMIT:
         abort(400, f'Provide only a dois array with at most {PREVIEW_LIMIT} entries.')
 
-    app = current_app._get_current_object()
     seen = set()
+    entries = []
     duplicates = 0
+    for value in inputs:
+        doi = crossref.normalize_doi(value)
+        if doi in seen:
+            duplicates += 1
+            continue
+        if doi is not None:
+            seen.add(doi)
+        entries.append((value, doi))
+
+    app = current_app._get_current_object()
+    saved = saved_previews(seen)
     items, errors = [], []
     with ThreadPoolExecutor(max_workers=3) as executor:
-        lookups = []
-        for value in inputs:
-            doi = crossref.normalize_doi(value)
+        lookups = {doi: executor.submit(fetch_preview, app, doi) for doi in seen if doi not in saved}
+        for value, doi in entries:
             if doi is None:
-                lookups.append((value, None))
-            elif doi in seen:
-                duplicates += 1
-            else:
-                seen.add(doi)
-                lookups.append((value, executor.submit(fetch_preview, app, doi)))
-
-        for value, future in lookups:
-            if future is None:
                 errors.append({'input': value, 'error': 'Provide a valid DOI or doi.org URL.'})
-                continue
-            try:
-                items.append(future.result())
-            except HTTPException as error:
-                errors.append({'input': value, 'error': error.description})
+            elif doi in saved:
+                items.append(saved[doi])
+            else:
+                try:
+                    items.append(lookups[doi].result())
+                except HTTPException as error:
+                    errors.append({'input': value, 'error': error.description})
     return {'items': items, 'errors': errors, 'duplicates': duplicates}
 
 
