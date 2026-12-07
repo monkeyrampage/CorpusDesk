@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
+import crossref
 from main import app
 
 
@@ -38,6 +39,7 @@ class IntakeTest(TestCase):
 
     def setUp(self):
         """Use separate stubs for the session lookup and paper collection."""
+        crossref.CACHE.clear()
         self.client = app.test_client()
         session_db = Mock()
         session = session_db.collection.return_value.document.return_value.get.return_value

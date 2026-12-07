@@ -1,9 +1,12 @@
 """Fetch and normalize the Crossref metadata used by CorpusDesk."""
 
+from collections import OrderedDict
 from contextlib import contextmanager
+from copy import deepcopy
 import os
 import re
-from time import monotonic
+from threading import BoundedSemaphore, Lock
+from time import monotonic, sleep
 from urllib.parse import quote, unquote, urlsplit
 
 from flask import abort, current_app
@@ -19,6 +22,87 @@ ASCII_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstu
 ISSN_PATTERN = re.compile(r'[0-9]{4}-[0-9]{3}[0-9Xx]')
 JOURNAL_ROWS = 10
 JOURNAL_WORK_ROWS = 20
+CACHE_SECONDS = 600
+CACHE_ENTRIES = 512
+SLOT_WAIT_SECONDS = 10
+RETRY_LIMIT_SECONDS = 2
+RETRY_AFTER_SECONDS = 5
+
+
+def upstream_slots():
+    """Match Crossref's per-client concurrency: 1 anonymous request, 3 in the polite pool."""
+    configured = os.environ.get('CROSSREF_CONCURRENCY', '')
+    if configured.isdigit() and 0 < int(configured) <= 10:
+        return int(configured)
+    return 3 if os.environ.get('CROSSREF_MAILTO') else 1
+
+
+# Every request thread in this instance shares these slots, so many users cannot burst Crossref.
+SLOTS = BoundedSemaphore(upstream_slots())
+
+
+class MetadataCache:
+    """Share public Crossref results between users for a few minutes, bounded in size."""
+
+    def __init__(self, seconds, entries):
+        self.seconds = seconds
+        self.entries = entries
+        self.items = OrderedDict()
+        self.pending = {}
+        self.lock = Lock()
+
+    def get(self, key):
+        """Return a private copy of a fresh entry, or None."""
+        with self.lock:
+            item = self.items.get(key)
+            if item is None:
+                return None
+            expires, value = item
+            if expires <= monotonic():
+                del self.items[key]
+                return None
+            self.items.move_to_end(key)
+            return deepcopy(value)
+
+    def put(self, key, value):
+        """Store a copy and evict the least recently used entries past the bound."""
+        with self.lock:
+            self.items[key] = (monotonic() + self.seconds, deepcopy(value))
+            self.items.move_to_end(key)
+            while len(self.items) > self.entries:
+                self.items.popitem(last=False)
+
+    def clear(self):
+        """Forget every entry."""
+        with self.lock:
+            self.items.clear()
+
+    def get_or_compute(self, key, compute):
+        """Let one caller fetch a missing key while simultaneous callers wait for its result."""
+        value = self.get(key)
+        if value is not None:
+            return value
+        with self.lock:
+            flight = self.pending.setdefault(key, Lock())
+        try:
+            with flight:
+                value = self.get(key)
+                if value is None:
+                    value = compute()
+                    self.put(key, value)
+                return value
+        finally:
+            with self.lock:
+                if self.pending.get(key) is flight:
+                    del self.pending[key]
+
+
+CACHE = MetadataCache(CACHE_SECONDS, CACHE_ENTRIES)
+
+
+def cached(key, compute):
+    """Serve public metadata from the cache, fetching it once per key on a miss."""
+    return CACHE.get_or_compute(key, compute)
 
 
 def normalize_doi(value):
@@ -47,9 +131,34 @@ def normalize_issn(value):
     return value.upper() if isinstance(value, str) and ISSN_PATTERN.fullmatch(value) else None
 
 
+def retry_delay(response):
+    """Return a short wait before retrying a Crossref 429, or None when it is not worth waiting."""
+    if response.status_code != 429:
+        return None
+    header = response.headers.get('Retry-After', '1')
+    delay = float(header) if header.isdigit() else 1.0
+    return delay if delay <= RETRY_LIMIT_SECONDS else None
+
+
+def upstream_get(path, params, headers, stream):
+    """Send one GET to the fixed host, retrying once after a short rate-limit pause."""
+    for attempt in range(2):
+        start = monotonic()
+        # A no-op auth handler prevents Requests from discovering netrc credentials.
+        response = requests.get(f'{BASE_URL}{path}', params=params, timeout=(3, 8), headers=headers,
+                                allow_redirects=False, stream=stream, auth=lambda prepared: prepared)
+        current_app.logger.info('Crossref GET %s returned %s in %.0f ms', path,
+                                response.status_code, 1000 * (monotonic() - start))
+        delay = retry_delay(response) if attempt == 0 else None
+        if delay is None:
+            return response
+        response.close()
+        sleep(delay)
+
+
 @contextmanager
 def crossref_response(path, params=None, *, allow_missing=False, accept=None, stream=False):
-    """Call the fixed upstream host and convert transport failures to API errors."""
+    """Call the fixed upstream host within the shared slots and map failures to API errors."""
     params = dict(params or {})
     agent = 'CorpusDesk/1.0'
     if contact := os.environ.get('CROSSREF_MAILTO'):
@@ -58,23 +167,23 @@ def crossref_response(path, params=None, *, allow_missing=False, accept=None, st
     headers = {'User-Agent': agent}
     if accept:
         headers['Accept'] = accept
-    start = monotonic()
+    if not SLOTS.acquire(timeout=SLOT_WAIT_SECONDS):
+        current_app.logger.warning('Crossref GET %s waited too long for a free slot', path)
+        abort(503, 'Crossref lookups are busy. Retry shortly.', retry_after=RETRY_AFTER_SECONDS)
     try:
-        # A no-op auth handler prevents Requests from discovering netrc credentials.
-        with requests.get(f'{BASE_URL}{path}', params=params, timeout=(3, 8), headers=headers,
-                          allow_redirects=False, stream=stream, auth=lambda prepared: prepared) as response:
-            current_app.logger.info('Crossref GET %s returned %s in %.0f ms', path,
-                                    response.status_code, 1000 * (monotonic() - start))
+        with upstream_get(path, params, headers, stream) as response:
             if allow_missing and response.status_code == 404:
                 abort(404, 'DOI not found in Crossref.')
             if response.status_code == 429 or response.status_code >= 500:
-                abort(503, 'Crossref is temporarily unavailable.')
+                abort(503, 'Crossref is temporarily unavailable.', retry_after=RETRY_AFTER_SECONDS)
             if response.status_code != 200:
                 abort(502, 'Crossref returned an unexpected response.')
             yield response
     except requests.RequestException as error:
         current_app.logger.warning('Crossref GET %s failed: %s', path, type(error).__name__)
-        abort(503, 'Crossref is temporarily unavailable.')
+        abort(503, 'Crossref is temporarily unavailable.', retry_after=RETRY_AFTER_SECONDS)
+    finally:
+        SLOTS.release()
 
 
 def get_message(path, params=None, *, allow_missing=False):
@@ -142,13 +251,21 @@ def publication_fields(work):
 
 def search(query, rows):
     """Return a bounded list of importable Crossref results."""
-    works = get_items('/works', {'query.bibliographic': query, 'rows': rows,
-                                 'select': 'DOI,title,author,issued'})
-    return [record for work in works if isinstance(work, dict) and (record := to_record(work))]
+    def lookup():
+        works = get_items('/works', {'query.bibliographic': query, 'rows': rows,
+                                     'select': 'DOI,title,author,issued'})
+        return [record for work in works if isinstance(work, dict) and (record := to_record(work))]
+
+    return cached(('search', query, rows), lookup)
 
 
 def search_journals(query):
     """Resolve a name search to Crossref journals with selectable ISSNs."""
+    return cached(('journals', query), lambda: journal_records(query))
+
+
+def journal_records(query):
+    """Select journals that have a title and a valid ISSN."""
     journals = get_items('/journals', {'query': query, 'rows': JOURNAL_ROWS})
     records = []
     for journal in journals[:JOURNAL_ROWS]:
@@ -168,6 +285,15 @@ def search_journals(query):
 
 def journal_works(issn, query, start, end, exclusions):
     """Screen the first 20 Crossref journal articles with case-insensitive title substrings."""
+    candidates = cached(('journal-works', issn, query, start, end),
+                        lambda: journal_candidates(issn, query, start, end))
+    # Exclusions match the main title of these results. Do not fetch later results to fill gaps.
+    return [record for title, record in candidates
+            if not any(phrase in title for phrase in exclusions)]
+
+
+def journal_candidates(issn, query, start, end):
+    """Fetch one page of journal articles with their folded titles for screening."""
     filters = ['type:journal-article']
     if start:
         filters.append(f'from-pub-date:{start}')
@@ -178,27 +304,29 @@ def journal_works(issn, query, start, end, exclusions):
     if query:
         params['query.bibliographic'] = query
     works = get_items(f'/journals/{issn}/works', params)
-    records = []
-    # Exclusions match the main title of these results. Do not fetch later results to fill gaps.
+    candidates = []
     for work in works[:JOURNAL_WORK_ROWS]:
         if not isinstance(work, dict) or work.get('type') != 'journal-article':
             continue
-        title = primary_title(work).casefold()
-        if any(phrase in title for phrase in exclusions):
-            continue
         if record := to_record(work):
-            records.append({'journal': '', **record, **publication_fields(work)})
-    return records
+            candidates.append((primary_title(work).casefold(),
+                               {'journal': '', **record, **publication_fields(work)}))
+    return candidates
 
 
 def fetch(doi, *, include_publication=False):
     """Retrieve a single work using its normalized DOI, with no client metadata."""
-    work = get_message(f'/works/{quote(doi, safe="")}', allow_missing=True)
-    record = to_record(work)
-    if record is None or record['doi'] != doi:
-        abort(502, 'Crossref did not return the requested DOI.')
-    if include_publication:
-        record.update(publication_fields(work))
+    def lookup():
+        work = get_message(f'/works/{quote(doi, safe="")}', allow_missing=True)
+        record = to_record(work)
+        if record is None or record['doi'] != doi:
+            abort(502, 'Crossref did not return the requested DOI.')
+        return {**record, **publication_fields(work)}
+
+    record = cached(('work', doi), lookup)
+    if not include_publication:
+        for field in ('journal', 'type'):
+            record.pop(field, None)
     return record
 
 

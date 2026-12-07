@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from flask import Flask, request
 
+import crossref
 from main import app, paper_queue_http
 
 
@@ -13,6 +14,7 @@ class ApiTest(unittest.TestCase):
 
     def setUp(self):
         """Create an independent Flask client for each case."""
+        crossref.CACHE.clear()
         self.client = app.test_client()
 
     def test_private_papers_require_authentication(self):

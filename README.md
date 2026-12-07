@@ -85,7 +85,7 @@ Send JSON to routes with a body. Private routes require `Authorization: Bearer <
 | `429 Too Many Requests` | Five password checks for one username failed in the current 15-minute window. `Retry-After` gives the seconds until the window ends. |
 | `500 Internal Server Error` | An unexpected application failure occurred. |
 | `502 Bad Gateway` | Crossref returned unexpected or invalid data. |
-| `503 Service Unavailable` | Crossref timed out, failed, or rate-limited the request. |
+| `503 Service Unavailable` | Crossref timed out, failed, or rate-limited the request, or every Crossref slot stayed busy for 10 seconds. `Retry-After` gives a suggested wait in seconds. |
 
 To search, call `GET /api/search?q=serverless%20computing&rows=1` with a bearer token. The response contains `query` and `items`. Each item includes `doi`, `title`, `authors`, `year`, `url`, and `source`.
 
@@ -110,9 +110,27 @@ Login returns the bearer token once. The browser keeps it in memory for the curr
 | Token leakage in the browser | The token stays in page memory only, not in storage or cookies. The API inspector hides authentication responses, request bodies, and headers. `Referrer-Policy: no-referrer` and `Cache-Control: no-store` apply. | `web/corpusdesk/app.js`, `main.py` |
 | Spreadsheet formula injection | CSV export prefixes cells that start with `=`, `+`, `-`, `@`, tab, or carriage return. | `web/corpusdesk/app.js` |
 | Malformed input and oversized requests | JSON bodies are limited to 32 KiB. Routes validate types, lengths, DOIs, ISSNs, tags, and dates. Crossref calls use fixed hosts, timeouts, and no redirects. | `main.py`, `papers.py`, `crossref.py` |
+| Resource exhaustion and runaway cost | Cloud Run caps the service at 5 instances of 20 concurrent requests. Crossref calls share a fixed number of slots per instance, so a burst of users cannot flood the provider. | Cloud Run, `crossref.py` |
 | Database exposure | Only the dedicated runtime service account holds `roles/datastore.user`. It uses no user-managed key, and anonymous Firestore requests return `403`. | Google Cloud IAM |
 
 The lockout counts guesses per username, so an attacker can lock a known username for up to 15 minutes. This trade-off is common for small services. A larger deployment would add per-client limits at a gateway.
+
+## Many simultaneous readers
+
+Each Cloud Run instance serves up to 20 requests at once on gunicorn threads, and Cloud Run starts up to 5 instances. Account, queue, and session routes only touch Firestore, so they run in parallel. Firestore `create()` is atomic: two simultaneous registrations of one username yield one `201` and one `409`, and two simultaneous imports of one DOI yield one `201` and one `200` with the same record.
+
+Crossref limits each anonymous client to one request at a time, or three in the polite pool. `crossref.py` keeps readers within that limit:
+
+- **Shared metadata cache.** Search results, journal lists, and DOI metadata are public, so each instance keeps them for 10 minutes in a bounded in-memory cache of 512 entries. Callers receive copies. Notes, statuses, and other account data are never cached.
+- **One fetch per key.** When several readers miss the cache for the same DOI or query at once, one of them calls Crossref and the rest reuse its answer.
+- **Upstream slots.** Each instance allows 1 Crossref request at a time, or 3 when `CROSSREF_MAILTO` is set. `CROSSREF_CONCURRENCY` overrides this from 1 to 10. A request that waits 10 seconds for a slot gets `503` with `Retry-After: 5`.
+- **Short retry.** A Crossref `429` with a wait of up to 2 seconds is retried once. Longer waits return `503` with `Retry-After`.
+
+`scripts/load_test.py` checks this against a deployment. It runs many disposable readers through registration, sign-in, search, a simultaneous double import of the same DOI, an update, and a listing. It checks that each reader sees only its own paper and note. Then it deletes every account it created.
+
+```powershell
+& .\.venv\Scripts\python.exe scripts\load_test.py --base-url $BaseUrl --users 10
+```
 
 ## Run locally
 
@@ -126,7 +144,7 @@ $env:GOOGLE_CLOUD_PROJECT = '<your-project-id>'
 & .\.venv\Scripts\python.exe -m flask --app main run --port 8080
 ```
 
-Set `CROSSREF_MAILTO` to an approved public contact if you want to use the Crossref polite pool. Without it, the demo uses the public API with an identifying user agent.
+Set `CROSSREF_MAILTO` to an approved public contact if you want to use the Crossref polite pool, which also raises the Crossref slots per instance from 1 to 3. Without it, the demo uses the public API with an identifying user agent.
 
 ## Deploy on Google Cloud
 
@@ -141,8 +159,8 @@ $Runtime = "paper-queue-run@$ProjectId.iam.gserviceaccount.com"
 $Commit = (git rev-parse HEAD).Trim()
 gcloud functions deploy paper-queue-api --gen2 --project=$ProjectId --region=$Region `
   --runtime=python313 --source=. --entry-point=paper_queue_http --trigger-http `
-  --allow-unauthenticated --service-account=$Runtime --memory=512Mi --max-instances=2 `
-  --update-env-vars "BUILD_SHA=$Commit"
+  --allow-unauthenticated --service-account=$Runtime --cpu=1 --memory=1Gi `
+  --concurrency=20 --max-instances=5 --update-env-vars "BUILD_SHA=$Commit,THREADS=20"
 $BaseUrl = gcloud functions describe paper-queue-api --gen2 --project=$ProjectId `
   --region=$Region --format='value(serviceConfig.uri)'
 ```
@@ -163,6 +181,7 @@ gcloud firestore fields ttls update expires_at --collection-group=login_failures
 ```powershell
 & .\.venv\Scripts\python.exe -m unittest -v
 & .\.venv\Scripts\python.exe scripts\smoke_test.py --base-url $BaseUrl --pause
+& .\.venv\Scripts\python.exe scripts\load_test.py --base-url $BaseUrl --users 10
 ```
 
 Omit `--pause` for a continuous acceptance run. Add `--intake` to check that journal lookup and a mixed DOI shortlist return candidates without adding them to the reading queue. The script creates two disposable accounts and prints methods, paths, statuses, and trimmed JSON samples of paper metadata and queue counts. It also checks tags, the failed-login lockout, password change, sign out everywhere, and account deletion. On a successful run it deletes both test accounts with their papers and sessions, leaving only an expiring failed-login counter.
@@ -199,6 +218,6 @@ This sequence takes about 13 minutes. Open Firestore and sign in with a disposab
 - `db.py` shares the Firestore SDK client. `auth.py` implements accounts and bearer tokens.
 - `papers.py` implements account-scoped CRUD and shortlist routes. `crossref.py` handles provider calls and DOI normalization.
 - `web/corpusdesk/` contains the same-origin browser workspace: `app.js` for the queue, `intake.js` for journal and shortlist review, and `account.js` for the account and security panel.
-- `scripts/smoke_test.py` drives the live checks. The `test_*.py` modules verify local API contracts and browser asset serving. `test_security.py` covers the lockout, account security routes, tags, and response headers.
+- `scripts/smoke_test.py` drives the live checks, and `scripts/load_test.py` runs many readers at once. The `test_*.py` modules verify local API contracts and browser asset serving. `test_security.py` covers the lockout, account security routes, tags, and response headers. `test_capacity.py` covers the shared cache, single fetches, Crossref slots, and the rate-limit retry.
 - The password workflow follows the [Flask tutorial](https://flask.palletsprojects.com/en/stable/tutorial/views/) pattern. CorpusDesk uses its own Firestore-backed bearer session and document ownership implementation.
 - The deployment and SDK usage follow [Google Cloud's Flask quickstart](https://docs.cloud.google.com/run/docs/quickstarts/build-and-deploy/deploy-python-service) and [Firestore Python examples](https://github.com/GoogleCloudPlatform/python-docs-samples/blob/main/firestore/cloud-client/snippets.py). Metadata comes from the [Crossref REST API](https://api.crossref.org/).

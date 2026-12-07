@@ -10,6 +10,7 @@ from google.cloud import firestore
 from google.cloud.firestore_v1 import types
 import requests
 
+import crossref
 from main import app
 
 
@@ -35,6 +36,7 @@ class ExtensionTest(TestCase):
 
     def setUp(self):
         """Give each case an authenticated test client with an expiring session."""
+        crossref.CACHE.clear()
         self.client = app.test_client()
         self.bibtex_path = f'/api/papers/{PAPER_ID}/bibtex'
         session_db = Mock()
