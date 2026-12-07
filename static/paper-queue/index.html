@@ -7,6 +7,7 @@
   <title>CorpusDesk</title>
   <link rel="stylesheet" href="static/paper-queue/app.css">
   <script src="static/paper-queue/app.js" defer></script>
+  <script src="static/paper-queue/intake.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to reading desk</a>
@@ -74,6 +75,77 @@
         </form>
         <p id="discovery-feedback" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
         <ul id="search-results" class="search-results" aria-label="Crossref search results" hidden></ul>
+
+        <div id="research-intake" class="research-intake" hidden>
+          <details id="journal-screen" name="research-intake">
+            <summary>Screen a journal</summary>
+            <div class="intake-content">
+              <form id="journal-lookup-form">
+                <fieldset class="intake-fields">
+                  <legend class="visually-hidden">Find a journal by title</legend>
+                  <label for="journal-query">Journal title</label>
+                  <div class="intake-lookup">
+                    <input id="journal-query" type="search" required maxlength="200" autocomplete="off">
+                    <button id="journal-search" class="button" type="submit">Find journal</button>
+                  </div>
+                </fieldset>
+              </form>
+              <p id="journal-feedback" class="message" role="status"></p>
+              <form id="journal-screen-form" hidden>
+                <fieldset class="intake-fields intake-filters">
+                  <legend class="visually-hidden">Select a journal and screen its articles</legend>
+                  <label for="journal-match">Journal and ISSN
+                    <select id="journal-match" required></select>
+                  </label>
+                  <label for="journal-topic">Topic (optional)
+                    <input id="journal-topic" type="text" maxlength="200">
+                  </label>
+                  <div class="intake-dates">
+                    <label for="journal-from">Published from (optional)
+                      <input id="journal-from" type="date">
+                    </label>
+                    <label for="journal-to">Published through (optional)
+                      <input id="journal-to" type="date">
+                    </label>
+                  </div>
+                  <label for="journal-exclude">Exclude words or phrases from titles (optional)
+                    <input id="journal-exclude" type="text" placeholder="Editorial, letter" aria-describedby="journal-hint">
+                  </label>
+                  <p id="journal-hint" class="field-hint">Use commas between exclusions. Topic matches use Crossref metadata.</p>
+                  <button id="journal-submit" class="button" type="submit">Screen journal</button>
+                  <p id="journal-screen-feedback" class="message" role="status"></p>
+                </fieldset>
+              </form>
+            </div>
+          </details>
+          <details id="doi-shortlist" name="research-intake">
+            <summary>Review a DOI shortlist</summary>
+            <div class="intake-content">
+              <form id="shortlist-form">
+                <fieldset class="intake-fields">
+                  <legend class="visually-hidden">Preview a DOI shortlist</legend>
+                  <label for="shortlist-dois">DOIs or doi.org links
+                    <textarea id="shortlist-dois" rows="4" required spellcheck="false" aria-describedby="shortlist-hint"></textarea>
+                  </label>
+                  <p id="shortlist-hint" class="field-hint">Paste up to 10 entries, one per line.</p>
+                  <button id="shortlist-preview" class="button" type="submit">Preview DOIs</button>
+                  <p id="shortlist-feedback" class="message" role="status"></p>
+                </fieldset>
+              </form>
+            </div>
+          </details>
+          <section id="intake-preview" class="intake-preview" aria-labelledby="intake-title" hidden>
+            <h3 id="intake-title" tabindex="-1">Review candidates</h3>
+            <p id="intake-feedback" class="message" role="status"></p>
+            <ul id="intake-errors" class="intake-errors" aria-label="DOIs that could not be previewed" hidden></ul>
+            <ul id="intake-candidates" class="intake-candidates" aria-label="Crossref candidates"></ul>
+            <div id="intake-actions" class="form-footer" hidden>
+              <button id="intake-save" class="button button-primary" type="button" disabled>Save selected</button>
+              <p id="intake-selection" class="message" role="status">0 selected</p>
+            </div>
+            <p id="intake-save-feedback" class="message" role="status" tabindex="-1"></p>
+          </section>
+        </div>
       </section>
 
       <section id="queue" class="queue" aria-labelledby="queue-title">

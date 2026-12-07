@@ -186,6 +186,7 @@ function enableDesk(enabled) {
   byId("refresh").hidden = !enabled;
   byId("discovery-input").disabled = !enabled;
   byId("discovery-submit").disabled = !enabled;
+  byId("research-intake").hidden = !enabled;
 }
 
 function closeSession(text, tone) {
@@ -208,6 +209,7 @@ function closeSession(text, tone) {
   byId("logout").disabled = false;
   byId("paper-groups").replaceChildren();
   enableDesk(false);
+  intakeDesk.reset();
   renderResults();
   renderStats();
   clearInspector(true);
@@ -309,6 +311,15 @@ function displayTitle(paper) {
   return typeof paper.title === "string" && paper.title.trim() ? paper.title.trim() : "(untitled)";
 }
 
+function doiLink(value) {
+  const link = element("a", "doi", value);
+  link.href = "https://doi.org/" + value.split("/").map(encodeURIComponent).join("/");
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.setAttribute("aria-label", `Open DOI ${value} in a new tab`);
+  return link;
+}
+
 function paperDetails(paper) {
   const title = element("h3", "paper-title", displayTitle(paper));
   title.title = title.textContent;
@@ -326,12 +337,7 @@ function paperDetails(paper) {
   const content = element("div");
   content.append(title, meta);
   if (typeof paper.doi === "string" && paper.doi) {
-    const doi = element("a", "doi", paper.doi);
-    doi.href = "https://doi.org/" + paper.doi.split("/").map(encodeURIComponent).join("/");
-    doi.target = "_blank";
-    doi.rel = "noopener noreferrer";
-    doi.setAttribute("aria-label", `Open DOI ${paper.doi} in a new tab`);
-    content.append(doi);
+    content.append(doiLink(paper.doi));
   }
   return content;
 }
@@ -362,6 +368,12 @@ function renderResults() {
   }
 }
 
+async function saveDoi(doi, session) {
+  const { data, status } = await api("POST", "/api/papers", { body: { doi }, session });
+  if (isCurrent(session)) storePaper(data);
+  return status;
+}
+
 async function importDoi(doi, session) {
   if (!session || state.pendingImports.has(doi)) return;
   const restoreFocus = byId("search-results").contains(document.activeElement);
@@ -371,9 +383,8 @@ async function importDoi(doi, session) {
   message(byId("discovery-feedback"), "Importing from Crossref…");
 
   try {
-    const { data, status } = await api("POST", "/api/papers", { body: { doi }, session });
+    const status = await saveDoi(doi, session);
     if (!isCurrent(session)) return;
-    storePaper(data);
     if (status === 201) {
       message(byId("discovery-feedback"), "Paper saved to To read.", "success");
     } else {
