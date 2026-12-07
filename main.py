@@ -5,8 +5,11 @@ import os
 from flask import Flask, Response, request
 from werkzeug.exceptions import HTTPException
 
+from admin import admin
 from auth import auth
+from library import library
 from papers import papers
+from summaries import summaries
 
 # Use a separate directory and URL so the outer Functions Framework's default
 # static handler cannot serve workspace assets before the response hooks run.
@@ -14,6 +17,9 @@ app = Flask(__name__, static_folder='web', static_url_path='/assets')
 app.config['MAX_CONTENT_LENGTH'] = 32 * 1024
 app.register_blueprint(auth)
 app.register_blueprint(papers)
+app.register_blueprint(library)
+app.register_blueprint(summaries)
+app.register_blueprint(admin)
 
 
 @app.get('/')

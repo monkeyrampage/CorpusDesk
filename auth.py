@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from functools import wraps
 from hashlib import sha256
 import json
+import os
 import re
 from secrets import token_urlsafe
 
@@ -51,6 +52,12 @@ def new_password(name, value, field='Password'):
     if name in value.lower():
         abort(400, f'{field} must not contain the username.')
     return value
+
+
+def fields(snapshot):
+    """Return a snapshot's stored fields as a plain dict, so optional fields can be absent."""
+    data = snapshot.to_dict() if snapshot.exists else None
+    return data if isinstance(data, dict) else {}
 
 
 def credentials():
@@ -131,8 +138,13 @@ def login():
     password_hash = account.get('password_hash') if account.exists else UNKNOWN_USER_HASH
     if not check_password(database, name, password, password_hash) or not account.exists:
         abort(401, 'Invalid username or password.')
+    # Checked only after the password, so the disabled state is not revealed to guessers.
+    if fields(account).get('disabled') is True:
+        abort(403, 'This account is disabled. Contact the administrator.')
     token = token_urlsafe(32)
-    expires = datetime.now(UTC) + SESSION_LIFETIME
+    now = datetime.now(UTC)
+    expires = now + SESSION_LIFETIME
+    database.collection('accounts').document(name).update({'last_login_at': now})
     database.collection('sessions').document(sha256(token.encode()).hexdigest()).create({
         'user': name,
         'expires_at': expires,
@@ -175,11 +187,36 @@ def confirm_password(database, password):
     return account
 
 
+def admin_required(view):
+    """Allow a private route only for a signed-in, enabled account whose role is admin."""
+    @login_required
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        """Re-read the role on every call, so a revoked role takes effect at once."""
+        database = get_db()
+        account = fields(database.collection('accounts').document(g.user).get())
+        if account.get('role') != 'admin' or account.get('disabled') is True:
+            database.collection('audit_log').add({
+                'at': datetime.now(UTC), 'actor': g.user, 'action': 'denied',
+                'target': request.path[:200],
+            })
+            abort(403, 'Administrator access is required.')
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
 @auth.get('/session')
 @login_required
 def session_info():
-    """Report the signed-in account and when the current token expires."""
-    return {'username': g.user, 'expires_at': g.expires_at.isoformat()}
+    """Report the signed-in account, its role, the token expiry, and optional features."""
+    account = fields(get_db().collection('accounts').document(g.user).get())
+    return {
+        'username': g.user,
+        'expires_at': g.expires_at.isoformat(),
+        'role': 'admin' if account.get('role') == 'admin' else 'reader',
+        'features': {'summaries': bool(os.environ.get('ANTHROPIC_API_KEY'))},
+    }
 
 
 @auth.post('/logout')
@@ -226,9 +263,15 @@ def delete_account():
     if set(data) != {'password'}:
         abort(400, 'Provide only password.')
     database = get_db()
-    account = confirm_password(database, data['password'])
-    revoke_sessions(database, g.user)
-    papers = account.collection('papers').list_documents()
-    delete_all(database, papers)
-    account.delete()
+    confirm_password(database, data['password'])
+    purge_account(database, g.user)
     return '', 204
+
+
+def purge_account(database, name):
+    """Delete an account with its sessions, papers, and collections."""
+    account = database.collection('accounts').document(name)
+    revoke_sessions(database, name)
+    for child in ('papers', 'collections'):
+        delete_all(database, account.collection(child).list_documents())
+    account.delete()

@@ -19,8 +19,12 @@ const state = {
   statsRequests: 0,
   inspectorRequests: [],
   inspectorGeneration: 0,
-  view: { text: "", status: "", tag: "", sort: "newest" },
+  view: { text: "", status: "", tag: "", collection: "", sort: "newest" },
   visible: [],
+  collections: [],
+  selected: new Set(),
+  layout: "list",
+  search: null,
 };
 
 const TAG_PATTERN = /^[a-z0-9][a-z0-9-]{0,29}$/;
@@ -122,7 +126,7 @@ class RequestError extends Error {
   }
 }
 
-async function api(method, path, { body, session = state.session, expect = "json" } = {}) {
+async function api(method, path, { body, form, session = state.session, expect = "json" } = {}) {
   const started = performance.now();
   const generation = state.inspectorGeneration;
   const pathname = path.split("?")[0];
@@ -138,7 +142,7 @@ async function api(method, path, { body, session = state.session, expect = "json
     response = await fetch(url, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
       credentials: "omit",
       cache: "no-store",
       redirect: "error",
@@ -201,6 +205,7 @@ function enableDesk(enabled) {
 
 function closeSession(text, tone) {
   clearTimeout(state.session?.timer);
+  libraryDesk.flushDeletes(state.session);
   state.session = null;
   state.papers.clear();
   state.cards.clear();
@@ -218,8 +223,11 @@ function closeSession(text, tone) {
   byId("refresh").disabled = false;
   byId("logout").disabled = false;
   byId("paper-groups").replaceChildren();
-  state.view = { text: "", status: "", tag: "", sort: "newest" };
+  state.view = { text: "", status: "", tag: "", collection: "", sort: "newest" };
   state.visible = [];
+  state.collections = [];
+  state.selected.clear();
+  state.search = null;
   byId("queue-filter").value = "";
   byId("status-filter").value = "";
   byId("queue-sort").value = "newest";
@@ -230,6 +238,10 @@ function closeSession(text, tone) {
   enableDesk(false);
   intakeDesk.reset();
   accountDesk.reset();
+  libraryDesk.reset();
+  detailsDesk.reset();
+  adminDesk.reset();
+  guideDesk.reset();
   renderResults();
   renderStats();
   clearInspector(true);
@@ -345,6 +357,7 @@ byId("auth-form").addEventListener("submit", async (event) => {
     byId("discovery-input").focus();
     void refreshQueue(session);
     void refreshStats(session);
+    void startSession(session);
   } catch (error) {
     const safeMessage = [body.username, body.password].reduce(
       (text, secret) => secret ? text.split(secret).join("[redacted]") : text,
@@ -356,6 +369,24 @@ byId("auth-form").addEventListener("submit", async (event) => {
     pendingControls.forEach((control) => { control.disabled = false; });
   }
 });
+
+async function startSession(session) {
+  // Role and optional features decide which tools appear; the server enforces both again.
+  try {
+    const { data } = await api("GET", "/api/auth/session", { session });
+    if (!isCurrent(session)) return;
+    session.role = data.role === "admin" ? "admin" : "reader";
+    session.features = { summaries: Boolean(data.features?.summaries) };
+  } catch {
+    if (!isCurrent(session)) return;
+    session.role = "reader";
+    session.features = { summaries: false };
+  }
+  adminDesk.start(session);
+  detailsDesk.start(session);
+  libraryDesk.start(session);
+  guideDesk.start(session);
+}
 
 byId("logout").addEventListener("click", async () => {
   const session = state.session;
@@ -559,7 +590,8 @@ async function refreshQueue(session) {
       void refreshQueue(session);
       return;
     }
-    state.papers = new Map(data.items.map((paper) => [paper.id, paper]));
+    state.papers = new Map(data.items.filter((paper) => !libraryDesk.isPendingDelete(paper.id))
+      .map((paper) => [paper.id, paper]));
     renderQueue();
     renderResults();
   } catch (error) {
@@ -600,11 +632,22 @@ const sorters = {
   year: (left, right) => (right.year || 0) - (left.year || 0),
 };
 
+function paperCollections(paper) {
+  return Array.isArray(paper.collections) ? paper.collections.filter((id) => typeof id === "string") : [];
+}
+
+function paperHas(paper, field) {
+  return typeof paper[`has_${field}`] === "boolean" ? paper[`has_${field}`] : Boolean(paper[field]);
+}
+
 function matchesView(paper) {
-  const { text, status, tag } = state.view;
+  const { text, status, tag, collection } = state.view;
   if (status && paper.status !== status) return false;
   if (tag && !paperTags(paper).includes(tag)) return false;
+  if (collection && !paperCollections(paper).includes(collection)) return false;
   if (!text) return true;
+  // Server results cover abstracts and summaries; the local match bridges the wait for them.
+  if (libraryDesk.searchActive()) return state.search.rank.has(paper.id);
   const authors = Array.isArray(paper.authors) ? paper.authors : [];
   const haystack = [displayTitle(paper), ...authors, paper.doi, paper.journal, paper.notes, paper.year, ...paperTags(paper)]
     .filter((value) => value !== undefined && value !== null).join(" ").toLowerCase();
@@ -640,12 +683,16 @@ function renderTagFilters(papers) {
 const clearFilters = button("Clear filters", "text-button");
 clearFilters.hidden = true;
 clearFilters.addEventListener("click", () => {
-  setView({ text: "", status: "", tag: "" });
+  setView({ text: "", status: "", tag: "", collection: "" });
+  libraryDesk.search("");
   byId("queue-filter").focus();
 });
 byId("filter-summary").after(clearFilters);
 
-byId("queue-filter").addEventListener("input", (event) => setView({ text: event.target.value.trim() }));
+byId("queue-filter").addEventListener("input", (event) => {
+  setView({ text: event.target.value.trim() });
+  libraryDesk.search(event.target.value.trim());
+});
 byId("status-filter").addEventListener("change", (event) => setView({ status: event.target.value }));
 byId("queue-sort").addEventListener("change", (event) => setView({ sort: event.target.value }));
 
@@ -654,51 +701,75 @@ function renderQueue() {
   const activeControl = document.activeElement;
   const restoreFocus = groups.contains(activeControl);
   const allPapers = [...state.papers.values()];
-  const orderedPapers = allPapers.filter(matchesView).sort(sorters[state.view.sort] || sorters.newest);
+  const searching = libraryDesk.searchActive();
+  const orderedPapers = allPapers.filter(matchesView)
+    .sort(searching ? libraryDesk.byRelevance : sorters[state.view.sort] || sorters.newest);
   state.visible = orderedPapers;
   renderTagFilters(allPapers);
-  const filtered = Boolean(state.view.text || state.view.status || state.view.tag);
+  const filtered = Boolean(state.view.text || state.view.status || state.view.tag || state.view.collection);
   byId("queue-tools").hidden = allPapers.length === 0;
+  byId("queue-sort").disabled = searching;
   clearFilters.hidden = !filtered;
   message(byId("filter-summary"), filtered
-    ? `Showing ${orderedPapers.length} of ${allPapers.length} paper${allPapers.length === 1 ? "" : "s"}.`
+    ? `Showing ${orderedPapers.length} of ${allPapers.length} paper${allPapers.length === 1 ? "" : "s"}${searching ? ", best matches first" : ""}.`
     : "");
 
   for (const id of state.cards.keys()) {
     if (!state.papers.has(id)) state.cards.delete(id);
   }
+  for (const id of state.selected) {
+    if (!state.papers.has(id)) state.selected.delete(id);
+  }
+
+  const board = state.layout === "board" && !searching;
+  groups.classList.toggle("board", board);
+  const cardRow = (paper) => {
+    let card = state.cards.get(paper.id);
+    if (!card) {
+      card = createPaperCard(paper);
+      state.cards.set(paper.id, card);
+    }
+    synchronizeCard(card, paper);
+    card.row.draggable = board;
+    return card.row;
+  };
 
   const sections = [];
-  for (const status of statuses) {
-    const papers = orderedPapers.filter((paper) => paper.status === status.id);
-    if (!papers.length) continue;
-    const heading = element("h3", `group-heading ${status.id}`);
-    heading.id = `group-${status.id}`;
-    const glyph = element("span", "", status.symbol);
-    glyph.setAttribute("aria-hidden", "true");
-    heading.append(glyph, document.createTextNode(status.label));
-
-    const list = element("ul", "group-list");
-    for (const paper of papers) {
-      let card = state.cards.get(paper.id);
-      if (!card) {
-        card = createPaperCard(paper);
-        state.cards.set(paper.id, card);
-      }
-      synchronizeCard(card, paper);
-      list.append(card.row);
+  const groupSection = (id, label, symbol, papers) => {
+    const heading = element("h3", `group-heading ${id}`);
+    heading.id = `group-${id}`;
+    if (symbol) {
+      const glyph = element("span", "", symbol);
+      glyph.setAttribute("aria-hidden", "true");
+      heading.append(glyph);
     }
+    heading.append(document.createTextNode(label));
+    if (board) heading.append(element("span", "group-count", String(papers.length)));
+    const list = element("ul", "group-list");
+    list.append(...papers.map(cardRow));
+    if (board && !papers.length) list.append(element("li", "drop-hint", "Drag papers here"));
     const section = element("section", "paper-group");
+    section.dataset.status = id;
     section.setAttribute("aria-labelledby", heading.id);
     section.append(heading, list);
-    sections.push(section);
+    if (board) libraryDesk.makeDropTarget(section, id);
+    return section;
+  };
+  if (searching) {
+    if (orderedPapers.length) sections.push(groupSection("search", `Best matches for “${state.view.text}”`, "", orderedPapers));
+  } else {
+    for (const status of statuses) {
+      const papers = orderedPapers.filter((paper) => paper.status === status.id);
+      if (papers.length || (board && allPapers.length)) sections.push(groupSection(status.id, status.label, status.symbol, papers));
+    }
   }
   groups.replaceChildren(...sections);
   if (restoreFocus && activeControl.isConnected) activeControl.focus({ preventScroll: true });
   let emptyText = "";
   if (!allPapers.length) emptyText = "Your queue is empty. Search Crossref or import a DOI above.";
-  else if (!orderedPapers.length) emptyText = "No papers match these filters.";
+  else if (!orderedPapers.length) emptyText = searching ? "No saved paper matches every word. Try fewer words." : "No papers match these filters.";
   message(byId("queue-feedback"), emptyText);
+  libraryDesk.afterRender(allPapers);
 }
 
 function csvCell(value) {
@@ -723,16 +794,23 @@ byId("export-csv").addEventListener("click", () => {
     message(byId("notice"), "There are no papers to export.", "error");
     return;
   }
-  const header = ["title", "authors", "year", "journal", "doi", "url", "status", "tags", "notes", "saved_at", "updated_at"];
+  exportCsv(papers);
+});
+
+function exportCsv(papers) {
+  const names = new Map(state.collections.map((item) => [item.id, item.name]));
+  const header = ["title", "authors", "year", "journal", "doi", "url", "status", "tags", "collections",
+    "citations", "open_access_url", "notes", "saved_at", "updated_at", "read_at"];
   const rows = papers.map((paper) => [
     displayTitle(paper), (Array.isArray(paper.authors) ? paper.authors : []).join("; "), paper.year,
-    paper.journal, paper.doi, paper.url, paper.status, paperTags(paper).join("; "), paper.notes,
-    paper.created_at, paper.updated_at,
+    paper.journal, paper.doi, paper.url, paper.status, paperTags(paper).join("; "),
+    paperCollections(paper).map((id) => names.get(id)).filter(Boolean).join("; "),
+    paper.citations, paper.oa_url, paper.notes, paper.created_at, paper.updated_at, paper.read_at,
   ]);
   const csv = "\ufeff" + [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
   downloadFile(csv, `corpusdesk-queue-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv;charset=utf-8");
   message(byId("notice"), `Exported ${papers.length} paper${papers.length === 1 ? "" : "s"} to CSV.`, "success");
-});
+}
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -744,6 +822,8 @@ document.addEventListener("keydown", (event) => {
 });
 
 function synchronizeCard(card, paper) {
+  card.check.checked = state.selected.has(paper.id);
+  libraryDesk.decorateCard(card, paper);
   const note = typeof paper.notes === "string" ? paper.notes : "";
   if (card.notes.value === card.savedNote) card.notes.value = note;
   card.savedNote = note;
@@ -823,8 +903,21 @@ function createPaperCard(paper) {
     bibtex: button("BibTeX"),
     deletion: button("Delete", "button button-small button-danger"),
   };
+  toggles.notes.title = "Write private reading notes";
+  toggles.tags.title = "Label this paper with short tags";
+  toggles.bibtex.title = "Get a BibTeX citation from Crossref";
+  toggles.deletion.title = "Remove from your queue (you can undo for a few seconds)";
+  const details = button("Details", "button button-small button-primary");
+  details.title = "Abstract, AI summary, citations, collections, and links";
+  details.setAttribute("aria-haspopup", "dialog");
+  details.addEventListener("click", () => detailsDesk.open(paper.id));
   const controls = element("div", "paper-controls");
-  controls.append(status, ...Object.values(toggles));
+  controls.append(status, details, ...Object.values(toggles));
+
+  const check = element("input", "paper-check");
+  check.type = "checkbox";
+  check.setAttribute("aria-label", `Select ${displayTitle(paper)}`);
+  check.addEventListener("change", () => libraryDesk.toggleSelected(paper.id, check.checked));
 
   const notes = element("textarea");
   notes.rows = 4;
@@ -885,10 +978,13 @@ function createPaperCard(paper) {
     tagInput,
     tagList,
     savedTags: "",
+    check,
+    badges: element("ul", "paper-badges"),
+    snippet: element("p", "paper-snippet"),
     pending: false,
     toggles,
     panels: { notes: noteForm, tags: tagForm, bibtex: citationPanel, deletion: confirmation },
-    controls: [status, ...Object.values(toggles), notes, saveNote, tagInput, saveTags, copy, download, cancel, confirm],
+    controls: [status, details, ...Object.values(toggles), notes, saveNote, tagInput, saveTags, copy, download, cancel, confirm],
     feedback: element("p", "message"),
   };
   card.feedback.setAttribute("role", "status");
@@ -898,7 +994,12 @@ function createPaperCard(paper) {
     toggles[name].setAttribute("aria-controls", panel.id);
   }
   showPanel(card);
-  row.append(paperDetails(paper), tagList, controls, card.feedback, ...Object.values(card.panels));
+  card.badges.hidden = true;
+  card.snippet.hidden = true;
+  const head = element("div", "paper-head");
+  head.append(check, paperDetails(paper));
+  row.append(head, card.badges, card.snippet, tagList, controls, card.feedback, ...Object.values(card.panels));
+  row.addEventListener("dragstart", (event) => libraryDesk.dragStart(event, paper.id));
   wirePaperCard(card, { noteForm, tagForm, citation, copy, download, cancel, confirm });
   return card;
 }
@@ -1020,16 +1121,8 @@ function wirePaperCard(card, { noteForm, tagForm, citation, copy, download, canc
   });
 
   confirm.addEventListener("click", () => {
-    void runPaperAction(card, "Deleting paper…", async (session, stillOpen) => {
-      await api("DELETE", path, { session });
-      if (!stillOpen()) return;
-      state.papers.delete(card.id);
-      state.queueRevision += 1;
-      renderQueue();
-      renderResults();
-      message(byId("notice"), "Paper removed from your queue.", "success");
-      byId("queue-title").focus();
-      void refreshStats(session);
-    });
+    showPanel(card);
+    libraryDesk.scheduleDelete([card.id]);
+    byId("queue-title").focus();
   });
 }

@@ -13,6 +13,7 @@ from werkzeug.exceptions import HTTPException
 from auth import json_object, login_required
 import crossref
 from db import get_db
+from library import COLLECTION_ID, compact, enrichment_changes, normalize_collections, search_records
 
 papers = Blueprint('papers', __name__, url_prefix='/api')
 STATUSES = ('to_read', 'reading', 'read')
@@ -203,9 +204,13 @@ def create():
     saved = document.get()
     if saved.exists:
         return serialize(saved), 200
-    metadata = crossref.fetch(doi)
+    metadata = crossref.fetch(doi, include_publication=True, include_abstract=True)
+    if metadata.get('abstract'):
+        metadata['abstract_source'] = 'Crossref'
+    else:
+        metadata.pop('abstract', None)
     now = datetime.now(UTC)
-    record = {**metadata, 'status': 'to_read', 'notes': '', 'tags': [],
+    record = {**metadata, 'status': 'to_read', 'notes': '', 'tags': [], 'collections': [],
               'created_at': now, 'updated_at': now}
     try:
         document.create(record)
@@ -220,17 +225,31 @@ def create():
 @papers.get('/papers')
 @login_required
 def list_papers():
-    """List the reader's papers newest first, optionally filtered by status and tag."""
+    """List or search the reader's papers, filtered by status, tag, and collection.
+
+    Without q, items are newest first. With q, every term must appear in the title, authors,
+    tags, topics, journal, notes, AI summary, abstract, or DOI, and items are ranked by relevance.
+    List items omit the abstract and summary text; GET /api/papers/<id> returns them.
+    """
     status, tag = request.args.get('status'), request.args.get('tag')
+    collection, query = request.args.get('collection'), request.args.get('q')
     if status is not None and status not in STATUSES:
         abort(400, 'Unknown reading status.')
     if tag is not None and not TAG.fullmatch(tag):
         abort(400, 'Unknown tag format.')
+    if collection is not None and not COLLECTION_ID.fullmatch(collection):
+        abort(400, 'Unknown collection.')
+    if query is not None and not 1 <= len(query.strip()) <= 200:
+        abort(400, 'Provide a 1-200 character search.')
     records = [serialize(snapshot) for snapshot in my_papers().stream()]
     qualifying = [record for record in records
                   if (status is None or record['status'] == status)
-                  and (tag is None or tag in record.get('tags', []))]
-    return {'items': sorted(qualifying, key=lambda record: record['created_at'], reverse=True)}
+                  and (tag is None or tag in record.get('tags', []))
+                  and (collection is None or collection in record.get('collections', []))]
+    if query is not None:
+        return search_records(qualifying, query.strip())
+    ordered = sorted(qualifying, key=lambda record: record['created_at'], reverse=True)
+    return {'items': [compact(record) for record in ordered]}
 
 
 @papers.get('/stats')
@@ -270,19 +289,40 @@ def bibtex(paper_id):
 @papers.patch('/papers/<paper_id>')
 @login_required
 def update(paper_id):
-    """Update the reading status, notes, or tags of one existing saved paper."""
+    """Update the reading status, notes, tags, or collections of one existing saved paper."""
     changes = json_object()
-    if not changes or changes.keys() - {'status', 'notes', 'tags'}:
-        abort(400, 'Provide status, notes, tags, or a combination.')
+    if not changes or changes.keys() - {'status', 'notes', 'tags', 'collections'}:
+        abort(400, 'Provide status, notes, tags, collections, or a combination.')
     if 'status' in changes and changes['status'] not in STATUSES:
         abort(400, 'Unknown reading status.')
     if 'notes' in changes and (not isinstance(changes['notes'], str) or len(changes['notes']) > 2000):
         abort(400, 'Notes must be a string of at most 2000 characters.')
     if 'tags' in changes:
         changes['tags'] = normalize_tags(changes['tags'])
+    if 'collections' in changes:
+        changes['collections'] = normalize_collections(changes['collections'])
     document = owned_document(paper_id)
+    now = datetime.now(UTC)
+    if changes.get('status') == 'read':
+        # Reading activity counts the moment a paper first moves to read.
+        previous = document.get()
+        if previous.exists and previous.to_dict().get('status') != 'read':
+            changes['read_at'] = now
     try:
-        document.update({**changes, 'updated_at': datetime.now(UTC)})
+        document.update({**changes, 'updated_at': now})
+    except NotFound:
+        abort(404, 'Paper not found.')
+    return read_existing(document)
+
+
+@papers.post('/papers/<paper_id>/enrich')
+@login_required
+def enrich(paper_id):
+    """Add OpenAlex citations, topics, an open-access link, and a missing abstract."""
+    document = owned_document(paper_id)
+    record = read_existing(document)
+    try:
+        document.update(enrichment_changes(record))
     except NotFound:
         abort(404, 'Paper not found.')
     return read_existing(document)

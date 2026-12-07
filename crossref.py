@@ -3,6 +3,8 @@
 from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
+from html import unescape
+from html.parser import HTMLParser
 import os
 import re
 from threading import BoundedSemaphore, Lock
@@ -27,6 +29,7 @@ CACHE_ENTRIES = 512
 SLOT_WAIT_SECONDS = 10
 RETRY_LIMIT_SECONDS = 2
 RETRY_AFTER_SECONDS = 5
+ABSTRACT_MAX_CHARS = 6000
 
 
 def upstream_slots():
@@ -238,6 +241,47 @@ def to_record(work):
             'url': f'https://doi.org/{quote(doi, safe="/")}', 'source': 'Crossref'}
 
 
+class _TextOnly(HTMLParser):
+    """Collect the text of JATS or HTML markup, skipping headings such as "Abstract"."""
+
+    SKIPPED = {'jats:title', 'title', 'script', 'style'}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.skipping = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIPPED:
+            self.skipping += 1
+        elif tag in ('jats:p', 'p', 'jats:sec', 'sec', 'br'):
+            self.parts.append(' ')
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIPPED and self.skipping:
+            self.skipping -= 1
+
+    def handle_data(self, data):
+        if not self.skipping:
+            self.parts.append(data)
+
+
+def plain_text(markup, limit=ABSTRACT_MAX_CHARS):
+    """Reduce provider markup to bounded plain text; the browser always renders it as text."""
+    if not isinstance(markup, str) or not markup.strip():
+        return ''
+    parser = _TextOnly()
+    try:
+        parser.feed(markup[:limit * 4])
+        parser.close()
+    except (AssertionError, ValueError):
+        return ''
+    text = ' '.join(unescape(''.join(parser.parts)).split())
+    if len(text) > limit:
+        text = text[:limit].rsplit(' ', 1)[0] + '…'
+    return text
+
+
 def publication_fields(work):
     """Add bibliographic context where Crossref provides it."""
     fields = {}
@@ -314,19 +358,21 @@ def journal_candidates(issn, query, start, end):
     return candidates
 
 
-def fetch(doi, *, include_publication=False):
+def fetch(doi, *, include_publication=False, include_abstract=False):
     """Retrieve a single work using its normalized DOI, with no client metadata."""
     def lookup():
         work = get_message(f'/works/{quote(doi, safe="")}', allow_missing=True)
         record = to_record(work)
         if record is None or record['doi'] != doi:
             abort(502, 'Crossref did not return the requested DOI.')
-        return {**record, **publication_fields(work)}
+        return {**record, **publication_fields(work), 'abstract': plain_text(work.get('abstract'))}
 
     record = cached(('work', doi), lookup)
     if not include_publication:
         for field in ('journal', 'type'):
             record.pop(field, None)
+    if not include_abstract:
+        record.pop('abstract', None)
     return record
 
 

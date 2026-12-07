@@ -12,6 +12,10 @@
   <script src="assets/corpusdesk/app.js" defer></script>
   <script src="assets/corpusdesk/intake.js" defer></script>
   <script src="assets/corpusdesk/account.js" defer></script>
+  <script src="assets/corpusdesk/library.js" defer></script>
+  <script src="assets/corpusdesk/details.js" defer></script>
+  <script src="assets/corpusdesk/admin.js" defer></script>
+  <script src="assets/corpusdesk/guide.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to reading desk</a>
@@ -24,10 +28,13 @@
       <div id="account" class="account" hidden>
         <span id="account-name" class="account-name"></span>
         <span id="session-clock" class="session-clock"></span>
-        <button id="account-toggle" class="button button-small" type="button" aria-expanded="false" aria-controls="account-panel">Account</button>
+        <span id="role-badge" class="role-badge" hidden>Admin</span>
+        <button id="admin-toggle" class="button button-small" type="button" aria-expanded="false" aria-controls="admin-panel" title="Accounts, lockouts, and the audit log" hidden>Admin</button>
+        <button id="account-toggle" class="button button-small" type="button" aria-expanded="false" aria-controls="account-panel" title="Password, sessions, and account deletion">Account</button>
         <button id="logout" class="button button-small" type="button">Log out</button>
       </div>
     <span id="signed-out" class="masthead-note">Private research library</span>
+      <button id="help-toggle" class="button button-small help-toggle" type="button" title="Features and keyboard shortcuts (?)" aria-haspopup="dialog"><span aria-hidden="true">?</span><span class="visually-hidden">Help</span></button>
     </div>
   </header>
 
@@ -100,6 +107,41 @@
               <p id="delete-feedback" class="message" role="status" aria-live="polite"></p>
             </div>
           </form>
+        </div>
+      </section>
+
+      <section id="admin-panel" class="surface admin-panel" aria-labelledby="admin-title" tabindex="-1" hidden>
+        <div class="section-heading">
+          <div>
+            <h2 id="admin-title">Administration</h2>
+            <p>Accounts and security events. Readers' papers, notes, and summaries are never shown here.</p>
+          </div>
+          <div class="heading-actions">
+            <button id="admin-refresh" type="button" class="button button-small"><span aria-hidden="true">↻</span> Refresh</button>
+            <button id="admin-close" type="button" class="text-button">Close</button>
+          </div>
+        </div>
+        <p id="admin-feedback" class="message" role="status" aria-live="polite"></p>
+        <dl id="admin-overview" class="admin-overview"></dl>
+        <h3 class="admin-subtitle">Accounts</h3>
+        <div class="table-scroll">
+          <table id="admin-users" class="admin-table">
+            <caption class="visually-hidden">Accounts with their role, status, and activity</caption>
+            <thead>
+              <tr><th scope="col">Username</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Papers</th><th scope="col">Sessions</th><th scope="col">Last sign-in</th><th scope="col">Created</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="admin-columns">
+          <section aria-labelledby="lockouts-title">
+            <h3 id="lockouts-title" class="admin-subtitle">Locked usernames</h3>
+            <ul id="admin-lockouts" class="admin-list"></ul>
+          </section>
+          <section aria-labelledby="audit-title">
+            <h3 id="audit-title" class="admin-subtitle">Audit log</h3>
+            <ol id="admin-audit" class="admin-list"></ol>
+          </section>
         </div>
       </section>
 
@@ -226,6 +268,17 @@
         </div>
       </section>
 
+      <section id="guide" class="surface guide" aria-labelledby="guide-title" hidden>
+        <div class="section-heading">
+          <div>
+            <h2 id="guide-title">Getting started</h2>
+            <p id="guide-progress"></p>
+          </div>
+          <button id="guide-dismiss" type="button" class="text-button" title="Hide this checklist. Reopen it from Help.">Hide</button>
+        </div>
+        <ol id="guide-steps" class="guide-steps"></ol>
+      </section>
+
       <section id="queue" class="queue" aria-labelledby="queue-title">
         <div class="section-heading queue-heading">
           <h2 id="queue-title" tabindex="-1">Reading queue</h2>
@@ -240,12 +293,17 @@
           <progress id="progress-bar" max="1" value="0" aria-labelledby="progress-label"></progress>
           <p id="progress-label" class="progress-label"></p>
         </div>
+        <figure id="activity" class="activity" hidden>
+          <figcaption><span class="activity-title">Papers finished per week</span> <span id="activity-total" class="activity-total"></span></figcaption>
+          <div id="activity-chart" class="activity-chart"></div>
+          <table id="activity-table" class="visually-hidden"><caption>Papers marked read per week</caption><thead><tr><th scope="col">Week starting</th><th scope="col">Papers</th></tr></thead><tbody></tbody></table>
+        </figure>
         <p id="stats-feedback" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
         <div id="queue-tools" class="queue-tools" hidden>
           <div class="queue-filter">
             <label class="visually-hidden" for="queue-filter">Filter your queue</label>
             <span class="search-icon" aria-hidden="true"></span>
-            <input id="queue-filter" type="search" maxlength="100" placeholder="Filter by title, author, DOI, note, or tag" autocomplete="off" spellcheck="false">
+            <input id="queue-filter" type="search" maxlength="200" placeholder="Search your library: titles, abstracts, notes, summaries" autocomplete="off" spellcheck="false" title="Searches every saved field, including abstracts and AI summaries. Press F to jump here.">
           </div>
           <label class="visually-hidden" for="status-filter">Reading status</label>
           <select id="status-filter">
@@ -262,9 +320,45 @@
             <option value="title">Title A–Z</option>
             <option value="year">Publication year</option>
           </select>
-          <button id="export-csv" class="button button-small" type="button">Export CSV</button>
+          <div class="layout-toggle" role="group" aria-label="Layout">
+            <button id="layout-list" class="button button-small" type="button" aria-pressed="true" title="Grouped list">List</button>
+            <button id="layout-board" class="button button-small" type="button" aria-pressed="false" title="Board: drag cards between columns to change status (B)">Board</button>
+          </div>
+          <button id="export-csv" class="button button-small" type="button" title="Download the papers shown below as a spreadsheet">Export CSV</button>
         </div>
+        <div id="collection-bar" class="collection-bar" role="group" aria-label="Collections" hidden>
+          <span class="tag-filters-label">Collections</span>
+          <span id="collection-chips" class="collection-chips"></span>
+          <form id="collection-form" class="collection-form">
+            <label class="visually-hidden" for="collection-name">New collection name</label>
+            <input id="collection-name" type="text" maxlength="60" placeholder="New collection" autocomplete="off">
+            <button class="button button-small" type="submit" title="Create a collection, then add papers from a paper's Details or with bulk actions">Add</button>
+          </form>
+          <button id="collection-manage" type="button" class="text-button" aria-expanded="false" hidden>Rename or delete</button>
+        </div>
+        <ul id="collection-manager" class="collection-manager" aria-label="Manage collections" hidden></ul>
         <div id="tag-filters" class="tag-filters" role="group" aria-label="Filter by tag" hidden></div>
+        <div id="bulk-bar" class="bulk-bar" role="region" aria-label="Bulk actions" hidden>
+          <strong id="bulk-count"></strong>
+          <label class="visually-hidden" for="bulk-status">Set status for selected papers</label>
+          <select id="bulk-status">
+            <option value="">Set status…</option>
+            <option value="to_read">○ To read</option>
+            <option value="reading">◐ Reading</option>
+            <option value="read">● Read</option>
+          </select>
+          <form id="bulk-tag-form" class="bulk-inline">
+            <label class="visually-hidden" for="bulk-tag">Add a tag to selected papers</label>
+            <input id="bulk-tag" type="text" maxlength="30" placeholder="Add tag" autocomplete="off" spellcheck="false">
+            <button class="button button-small" type="submit">Tag</button>
+          </form>
+          <label class="visually-hidden" for="bulk-collection">Add selected papers to a collection</label>
+          <select id="bulk-collection"><option value="">Add to collection…</option></select>
+          <button id="bulk-export" class="button button-small" type="button">Export</button>
+          <button id="bulk-delete" class="button button-small button-danger" type="button">Delete</button>
+          <button id="bulk-clear" class="text-button" type="button">Clear selection</button>
+          <button id="bulk-all" class="text-button" type="button">Select all shown</button>
+        </div>
         <p id="filter-summary" class="message filter-summary" role="status" aria-live="polite" aria-atomic="true"></p>
         <p id="queue-feedback" class="queue-state" role="status" aria-live="polite" aria-atomic="true">Log in to see your reading queue.</p>
         <div id="paper-groups"></div>
@@ -286,8 +380,83 @@
       </div>
       <p id="inspector-empty" class="inspector-empty">Requests will appear here as you use the desk.</p>
       <ol id="request-log" class="request-log" aria-label="API requests"></ol>
-      <p class="inspector-footer">Authentication responses, request bodies, and headers are hidden. Press <kbd>/</kbd> to search.</p>
+      <p class="inspector-footer">Authentication responses, request bodies, and headers are hidden. Press <kbd>?</kbd> for shortcuts.</p>
     </aside>
+  </div>
+
+  <dialog id="paper-dialog" class="dialog paper-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <div>
+        <p id="dialog-kicker" class="dialog-kicker"></p>
+        <h2 id="dialog-title"></h2>
+        <p id="dialog-meta" class="paper-meta"></p>
+      </div>
+      <button id="dialog-close" type="button" class="text-button">Close</button>
+    </div>
+    <p id="dialog-feedback" class="message" role="status" aria-live="polite"></p>
+    <div id="dialog-links" class="dialog-links"></div>
+    <ul id="dialog-topics" class="tag-list" aria-label="Topics"></ul>
+    <section class="dialog-section" aria-labelledby="abstract-title">
+      <h3 id="abstract-title">Abstract</h3>
+      <p id="dialog-abstract" class="dialog-text"></p>
+    </section>
+    <section class="dialog-section" aria-labelledby="summary-title">
+      <div class="dialog-section-head">
+        <h3 id="summary-title">AI summary</h3>
+        <span id="summary-usage" class="field-hint"></span>
+      </div>
+      <div id="dialog-summary" class="summary"></div>
+      <div id="summary-actions" class="summary-actions">
+        <button id="summary-abstract" class="button button-small button-primary" type="button" title="Ask Claude for the main idea, methods, findings, limitations, and takeaways">Summarize abstract</button>
+        <label class="button button-small file-button" for="summary-pdf" title="Upload the paper's PDF (up to 10 MB) for a fuller summary. The PDF is not stored.">Summarize a PDF…</label>
+        <input id="summary-pdf" class="visually-hidden" type="file" accept="application/pdf,.pdf">
+        <button id="summary-delete" class="text-button" type="button" hidden>Remove summary</button>
+      </div>
+      <p id="summary-feedback" class="message" role="status" aria-live="polite"></p>
+    </section>
+    <section class="dialog-section" aria-labelledby="dialog-collections-title">
+      <h3 id="dialog-collections-title">Collections</h3>
+      <div id="dialog-collections" class="dialog-collections"></div>
+    </section>
+    <section class="dialog-section" aria-labelledby="cite-title">
+      <h3 id="cite-title">Cite</h3>
+      <p id="dialog-apa" class="dialog-text citation-text"></p>
+      <div class="form-footer">
+        <button id="copy-apa" class="button button-small" type="button">Copy APA</button>
+        <button id="copy-bibtex" class="button button-small" type="button">Copy BibTeX</button>
+      </div>
+    </section>
+  </dialog>
+
+  <dialog id="help-dialog" class="dialog help-dialog" aria-labelledby="help-title">
+    <div class="dialog-head">
+      <h2 id="help-title">How CorpusDesk works</h2>
+      <button id="help-close" type="button" class="text-button">Close</button>
+    </div>
+    <ul class="help-list">
+      <li><strong>Find papers.</strong> Search Crossref by title, author, or topic, or paste a DOI. Screen a whole journal or preview a DOI shortlist before saving.</li>
+      <li><strong>Read and organize.</strong> Move papers between To read, Reading, and Read, in the list or by dragging on the board. Add notes, tags, and collections.</li>
+      <li><strong>Details.</strong> Open a paper to see its abstract, citation count, topics, an open-access link when one exists, and ready-made citations.</li>
+      <li><strong>AI summary.</strong> When enabled, Claude summarizes the abstract or an uploaded PDF into main idea, methods, findings, limitations, and takeaways. Summaries are saved and searchable.</li>
+      <li><strong>Search your library.</strong> The queue search looks through titles, authors, tags, notes, abstracts, and summaries, and ranks the best matches first.</li>
+      <li><strong>Bulk actions.</strong> Tick papers to change status, tag, file, export, or delete them together. Deletions can be undone for a few seconds.</li>
+    </ul>
+    <h3 class="help-subtitle">Keyboard shortcuts</h3>
+    <dl class="shortcuts">
+      <dt><kbd>/</kbd></dt><dd>Search Crossref</dd>
+      <dt><kbd>F</kbd></dt><dd>Search your library</dd>
+      <dt><kbd>B</kbd></dt><dd>Switch between list and board</dd>
+      <dt><kbd>?</kbd></dt><dd>Open this help</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Close a dialog or panel</dd>
+    </dl>
+    <div class="form-footer">
+      <button id="guide-reopen" class="button button-small" type="button" hidden>Show the getting-started checklist</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toast-text"></span>
+    <button id="toast-undo" class="button button-small" type="button">Undo</button>
   </div>
 </body>
 </html>

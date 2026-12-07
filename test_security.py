@@ -43,7 +43,10 @@ class FakeDatabase:
             reference = Mock(name=f'{collection}/{name}')
             if collection == 'accounts':
                 reference.get.return_value = snapshot(self.account_fields)
-                reference.collection.return_value.list_documents.return_value = self.paper_refs
+                children = {'papers': Mock(name='papers'), 'collections': Mock(name='collections')}
+                children['papers'].list_documents.return_value = self.paper_refs
+                children['collections'].list_documents.return_value = []
+                reference.collection.side_effect = children.__getitem__
             elif collection == 'login_failures':
                 reference.get.return_value = snapshot(self.failure_fields)
             elif collection == 'sessions':
@@ -226,12 +229,12 @@ class TagTest(TestCase):
         """Serve one saved paper tagged 'thesis' to an authenticated reader."""
         self.client = app.test_client()
         database = FakeDatabase()
-        self.paper = database.document('accounts', 'alice').collection.return_value.document.return_value
+        self.paper = database.document('accounts', 'alice').collection('papers').document.return_value
         self.paper.get.return_value = snapshot({
             'doi': '10.1000/x', 'status': 'to_read', 'notes': '', 'tags': ['thesis'],
             'created_at': datetime.now(UTC),
         })
-        papers = database.document('accounts', 'alice').collection.return_value
+        papers = database.document('accounts', 'alice').collection('papers')
         papers.stream.return_value = [self.paper.get.return_value]
         self.enterContext(patch('auth.get_db', return_value=database))
         self.enterContext(patch('papers.get_db', return_value=database))

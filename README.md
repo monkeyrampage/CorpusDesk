@@ -1,6 +1,6 @@
 # CorpusDesk
 
-CorpusDesk is a private workspace for scholarly literature, built for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, screen a journal, review a DOI shortlist, organize your reading with statuses, notes, and tags, and export BibTeX citations or a CSV of your queue. Reimporting a paper preserves your notes, tags, and reading status. Accounts are protected by hashed passwords, expiring tokens, a failed-login lockout, password change, sign-out everywhere, and self-service account deletion.
+CorpusDesk is a private workspace for scholarly literature, built for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, screen a journal, review a DOI shortlist, organize your reading with statuses, notes, and tags, and export BibTeX citations or a CSV of your queue. Each saved paper keeps its abstract, citation count, and topics, so a library of hundreds of papers stays searchable by full text. Collections, a drag-and-drop board, bulk actions, and optional Claude summaries help you work through it. Reimporting a paper preserves your notes, tags, and reading status. Accounts are protected by hashed passwords, expiring tokens, a failed-login lockout, password change, sign-out everywhere, and self-service account deletion. Administrators get a separate view of accounts, lockouts, and an audit log.
 
 [Open CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) · [Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
 
@@ -16,6 +16,27 @@ Each saved paper has a reading status, private notes, and up to 8 tags such as `
 
 Open **Account** in the header to see when the session ends, change the password, sign out of every session, or delete the account with all of its papers.
 
+## Build a searchable library
+
+- **Details.** Each card's **Details** button opens the paper with its abstract, citation count, topics, a free full-text link when OpenAlex knows one, an APA citation, and BibTeX. The abstract comes from Crossref at import. When Crossref has none, CorpusDesk asks [OpenAlex](https://openalex.org/) the first time you open the paper and stores the result.
+- **Search your library.** The queue search box looks through titles, authors, tags, topics, journals, notes, abstracts, and AI summaries. Every word must match. Results are ranked by where they match (a title hit outranks an abstract hit) and show a highlighted snippet.
+- **Collections.** Group papers for a chapter, course, or project. A paper can be in several collections, and deleting a collection never deletes its papers.
+- **Board and bulk actions.** Switch to **Board** (or press `B`) and drag cards between To read, Reading, and Read. Tick several papers to change their status, tag them, file them, export them, or delete them together. A deletion waits 8 seconds with an **Undo** button before it reaches the server.
+- **Progress.** A weekly chart shows how many papers you finished in the last 8 weeks, with a table version for screen readers.
+- **Guidance.** A getting-started checklist follows your first steps, every control has a tooltip, and **?** opens help with the keyboard shortcuts (`/` Crossref search, `F` library search, `B` board, `?` help, `Esc` close).
+
+## AI summaries (optional)
+
+When the deployment has an Anthropic API key, **Details** offers **Summarize abstract** and **Summarize a PDF**. Claude (`claude-opus-5-5` by default, `SUMMARY_MODEL` to change it) returns a structured summary: main idea, methods, key findings, limitations, takeaways, and keywords. The summary is saved with the paper and becomes part of library search. An uploaded PDF (up to 10 MB) is sent to Claude for that request only and is never stored.
+
+Each reader can request 10 summaries a day (`SUMMARY_DAILY_LIMIT`) and the whole service 100 (`SUMMARY_GLOBAL_DAILY_LIMIT`), so cost has a fixed ceiling. The system prompt tells Claude to treat paper text as data, not instructions, and the reply must match a JSON schema before it is stored. Without a key the buttons are disabled and the rest of CorpusDesk works unchanged.
+
+## Administrator view
+
+An account with `role: "admin"` sees an **Admin** badge and panel. It shows totals (accounts, active sessions, saved papers, new sign-ups, locked usernames, summaries today), a table of accounts with their paper and session counts, current lockouts, and an audit log. An administrator can sign a reader out everywhere, disable or re-enable an account, clear a lockout, or delete an account after re-entering their own password. Readers' papers, notes, and summaries are never shown.
+
+No API route can grant the role. A project owner runs `scripts/set_role.py` with their own Google Cloud credentials. The admin routes re-read the role from Firestore on every request, so revoking it takes effect immediately. A reader who calls an admin route gets `403`, and the attempt is written to the audit log.
+
 ## Architecture
 
 ```text
@@ -27,21 +48,24 @@ Google Cloud Run functions, running Flask
               |                     |
               | runtime IAM         | REST over HTTPS
               v                     v
-Firestore in Native mode          Crossref
+Firestore in Native mode          Crossref, OpenAlex, and (optional) the Claude API
 ```
 
-Cloud Run functions terminates HTTPS. The Flask routes authorize each private API request. The dedicated runtime service account uses Application Default Credentials with `roles/datastore.user`. Firestore stores accounts, session digests, and account-scoped papers. Flask calls Crossref for search, first import, and BibTeX exports. Cloud Build builds the application and Artifact Registry holds its image.
+Cloud Run functions terminates HTTPS. The Flask routes authorize each private API request. The dedicated runtime service account uses Application Default Credentials with `roles/datastore.user`. Firestore stores accounts, session digests, account-scoped papers and collections, usage counters, and the audit log. Flask calls Crossref for search, first import, and BibTeX exports, OpenAlex for abstracts, citation counts, and topics, and the Claude API for summaries. The Anthropic key reaches the function from Secret Manager. Cloud Build builds the application and Artifact Registry holds its image.
 
 ## Firestore data model
 
 | Document path | Stored fields |
 | --- | --- |
-| `accounts/{username}` | `password_hash` (salted scrypt), `created_at`, and `password_changed_at` after a change |
+| `accounts/{username}` | `password_hash` (salted scrypt), `created_at`, `last_login_at`, `password_changed_at` after a change, and optionally `role: "admin"` and `disabled: true` |
 | `sessions/{token_digest}` | `user` (normalized username), `expires_at`. The document ID is the 64-character hex SHA-256 digest of the bearer token. |
-| `accounts/{username}/papers/{id}` | `doi`, `title`, `authors`, `year`, `url`, `source`, `status`, `notes`, `tags`, `created_at`, `updated_at`. The ID is the hex SHA-256 digest of the username, a zero byte, and the normalized DOI. |
+| `accounts/{username}/papers/{id}` | `doi`, `title`, `authors`, `year`, `url`, `source`, `status`, `notes`, `tags`, `collections` (IDs), `created_at`, `updated_at`, and `read_at` when first marked read. Library fields: `abstract` with `abstract_source`, and from OpenAlex `openalex_id`, `citations`, `oa_url`, `topics`, `enriched_at`. An AI `summary` map holds the summary sections, `source`, `model`, and `created_at`. The ID is the hex SHA-256 digest of the username, a zero byte, and the normalized DOI. |
+| `accounts/{username}/collections/{id}` | `name`, `created_at` |
 | `login_failures/{username}-{window}` | `count` of failed password checks in one 15-minute window, `expires_at` at the end of that window. |
+| `usage_counters/{name}-{date}` | Daily AI summary `count` per reader (`summaries-{username}`) and for the service (`summaries-all`), `expires_at` two days later. |
+| `audit_log/{auto id}` | `at`, `actor`, `action` (`disable`, `enable`, `sign-out`, `delete`, `unlock`, or `denied`), `target` |
 
-Flask takes the account name from the session and scopes every queue operation to that account's paper subcollection. A create-only Firestore write prevents concurrent imports from overwriting existing notes. Flask rejects tokens as soon as their one-hour sessions expire. Logout deletes the current session immediately. Firestore TTL policies on `sessions.expires_at` and `login_failures.expires_at` clean up expired documents asynchronously.
+Flask takes the account name from the session and scopes every queue operation to that account's paper subcollection. A create-only Firestore write prevents concurrent imports from overwriting existing notes. Flask rejects tokens as soon as their one-hour sessions expire. Logout deletes the current session immediately. Firestore TTL policies on `sessions.expires_at`, `login_failures.expires_at`, and `usage_counters.expires_at` clean up expired documents asynchronously.
 
 ## API
 
@@ -54,7 +78,7 @@ Send JSON to routes with a body. Private routes require `Authorization: Bearer <
 | `POST /api/auth/register` | Create an account with `username` and `password` | `201` |
 | `POST /api/auth/login` | Return a one-hour bearer token | `200` |
 | `POST /api/auth/logout` | Revoke the current bearer token | `204` |
-| `GET /api/auth/session` | Show the signed-in username and token expiry | `200` |
+| `GET /api/auth/session` | Show the signed-in username, token expiry, `role` (`reader` or `admin`), and enabled `features` | `200` |
 | `POST /api/auth/logout-all` | Revoke every token of the current account | `204` |
 | `POST /api/auth/password` | Change the password with `current_password` and `new_password`, then revoke every token | `204` |
 | `DELETE /api/auth/account` | Delete the account, its papers, and its tokens after confirming `password` | `204` |
@@ -63,29 +87,46 @@ Send JSON to routes with a body. Private routes require `Authorization: Bearer <
 | `GET /api/journals/{issn}/works` | Screen the journal using optional `q`, `from`, `to`, and `exclude` | `200` |
 | `POST /api/papers/preview` | Resolve a list of up to 10 DOI inputs and report per-item errors and duplicates | `200` |
 | `POST /api/papers` | Import by DOI | `201` new, `200` existing |
-| `GET /api/papers` | List the current account's papers, with optional `status` and `tag` filters | `200` |
+| `GET /api/papers` | List the current account's papers, with optional `status`, `tag`, and `collection` filters. With `q`, run a ranked full-text search and add `score` and a `match` snippet to each item. Abstracts and summaries are left out of lists. | `200` |
 | `GET /api/papers/{id}` | Retrieve one saved paper | `200` |
 | `GET /api/papers/{id}/bibtex` | Download an `application/x-bibtex` attachment for a paper saved in the current account | `200` |
-| `PATCH /api/papers/{id}` | Update `status`, `notes`, `tags`, or a combination | `200` |
+| `PATCH /api/papers/{id}` | Update `status`, `notes`, `tags`, `collections`, or a combination | `200` |
 | `DELETE /api/papers/{id}` | Remove one saved paper | `204` |
+| `POST /api/papers/{id}/enrich` | Add the OpenAlex abstract (when missing), citation count, open-access link, and topics | `200` |
+| `POST /api/papers/{id}/summary` | Summarize with Claude from the saved abstract (empty or JSON body) or from a PDF (`multipart/form-data` field `pdf`) | `200` |
+| `DELETE /api/papers/{id}/summary` | Remove the stored summary | `204` |
+| `GET /api/summaries/usage` | Show whether summaries are enabled and how many remain today | `200` |
+| `GET /api/collections` | List the account's collections | `200` |
+| `POST /api/collections` | Create a collection with `name` | `201` with `Location` |
+| `PATCH /api/collections/{id}` | Rename a collection | `200` |
+| `DELETE /api/collections/{id}` | Delete a collection and remove it from its papers, which stay saved | `204` |
+| `GET /api/admin/overview` | Administrator totals | `200` |
+| `GET /api/admin/users` | Accounts with role, status, paper and session counts, and dates | `200` |
+| `PATCH /api/admin/users/{username}` | Disable (also revoking sessions) or re-enable a reader with `{"disabled": true}` | `200` |
+| `POST /api/admin/users/{username}/logout` | Revoke every session of a reader | `204` |
+| `DELETE /api/admin/users/{username}` | Delete a reader and their data after the administrator's own `password` | `204` |
+| `GET /api/admin/lockouts` | List usernames locked by failed sign-ins | `200` |
+| `DELETE /api/admin/lockouts/{username}` | Clear a lockout | `204` |
+| `GET /api/admin/audit` | The newest audit entries, `limit` up to 50 | `200` |
 | `GET /api/stats` | Count the current account's papers as `{"to_read":0,"reading":0,"read":0}` | `200` |
 
 ### Error responses
 
 | HTTP status | When it applies |
 | --- | --- |
-| `400 Bad Request` | Invalid JSON or invalid fields, such as an unrecognized reading status, a malformed DOI or tag, missing search terms, or a new password that is too short or contains the username. |
+| `400 Bad Request` | Invalid JSON or invalid fields, such as an unrecognized reading status, a malformed DOI or tag, an unknown collection, missing search terms, an upload that is not a PDF, or a new password that is too short or contains the username. |
 | `401 Unauthorized` | Incorrect login credentials or a missing, invalid, expired, or revoked bearer token. |
-| `403 Forbidden` | The current password sent to confirm a password change or account deletion is wrong. The session stays valid. |
-| `404 Not Found` | The route or paper is missing, the requested paper belongs to another account, or Crossref cannot find the DOI. |
+| `403 Forbidden` | The current password sent to confirm a password change or account deletion is wrong (the session stays valid), a reader called an administrator route, or a disabled account tried to sign in. |
+| `404 Not Found` | The route, paper, collection, or account is missing, the requested paper belongs to another account, or Crossref cannot find the DOI. |
 | `405 Method Not Allowed` | The route does not support the requested method. The response includes `Allow`. |
-| `409 Conflict` | The username already exists, or a competing operation removed a record during import. |
-| `413 Content Too Large` | A request body read by the API exceeds 32 KiB. |
+| `409 Conflict` | The username or collection name already exists, the 50-collection limit is reached, a competing operation removed a record during import, a summary was requested for a paper without an abstract or PDF, or an administrator tried to change their own or another administrator's account. |
+| `413 Content Too Large` | A request body exceeds 32 KiB, or a PDF upload exceeds 10 MB. |
 | `415 Unsupported Media Type` | A route that accepts JSON receives an unsupported content type. |
-| `429 Too Many Requests` | Five password checks for one username failed in the current 15-minute window. `Retry-After` gives the seconds until the window ends. |
+| `422 Unprocessable Content` | Claude could not read the PDF or declined to summarize it. |
+| `429 Too Many Requests` | Five password checks for one username failed in the current 15-minute window, or the daily AI summary limit is reached. `Retry-After` gives the seconds to wait. |
 | `500 Internal Server Error` | An unexpected application failure occurred. |
-| `502 Bad Gateway` | Crossref returned unexpected or invalid data. |
-| `503 Service Unavailable` | Crossref timed out, failed, or rate-limited the request, or every Crossref slot stayed busy for 10 seconds. `Retry-After` gives a suggested wait in seconds. |
+| `502 Bad Gateway` | Crossref, OpenAlex, or Claude returned unexpected, invalid, or truncated data. |
+| `503 Service Unavailable` | Crossref, OpenAlex, or Claude timed out, failed, or rate-limited the request, every Crossref slot stayed busy for 10 seconds, or AI summaries are not configured. `Retry-After` gives a suggested wait in seconds. |
 
 To search, call `GET /api/search?q=serverless%20computing&rows=1` with a bearer token. The response contains `query` and `items`. Each item includes `doi`, `title`, `authors`, `year`, `url`, and `source`.
 
@@ -111,6 +152,11 @@ Login returns the bearer token once. The browser keeps it in memory for the curr
 | Spreadsheet formula injection | CSV export prefixes cells that start with `=`, `+`, `-`, `@`, tab, or carriage return. | `web/corpusdesk/app.js` |
 | Malformed input and oversized requests | JSON bodies are limited to 32 KiB. Routes validate types, lengths, DOIs, ISSNs, tags, and dates. Crossref calls use fixed hosts, timeouts, and no redirects. | `main.py`, `papers.py`, `crossref.py` |
 | Resource exhaustion and runaway cost | Cloud Run caps the service at 5 instances of 20 concurrent requests. Crossref calls share a fixed number of slots per instance, so a burst of users cannot flood the provider. | Cloud Run, `crossref.py` |
+| Privilege escalation | Admin routes require `role: "admin"` read from Firestore on every request. No route can grant the role, administrators cannot change other administrators or themselves, and deleting an account needs the administrator's own password. Refused attempts and every admin action go to `audit_log`. | `auth.py`, `admin.py` |
+| Disabled or compromised reader | Disabling an account revokes its sessions and blocks sign-in with `403`. | `admin.py`, `auth.py` |
+| Prompt injection through paper text | Paper text goes to Claude as untrusted data under a fixed system prompt. The reply must match a JSON schema, and each field is length-limited and rendered as text. | `summaries.py` |
+| AI cost abuse | Daily per-reader and service-wide summary limits, counted in Firestore before Claude is called. PDFs are limited to 10 MB and the summary route alone accepts large bodies. | `summaries.py` |
+| Secret handling | The Anthropic key is stored in Secret Manager and exposed only to the runtime service account, never to the browser or the repository. | Secret Manager |
 | Database exposure | Only the dedicated runtime service account holds `roles/datastore.user`. It uses no user-managed key, and anonymous Firestore requests return `403`. | Google Cloud IAM |
 
 The lockout counts guesses per username, so an attacker can lock a known username for up to 15 minutes. This trade-off is common for small services. A larger deployment would add per-client limits at a gateway.
@@ -168,7 +214,7 @@ $Commit = (git rev-parse HEAD).Trim()
 gcloud functions deploy paper-queue-api --gen2 --project=$ProjectId --region=$Region `
   --runtime=python313 --source=. --entry-point=paper_queue_http --trigger-http `
   --allow-unauthenticated --service-account=$Runtime --cpu=1 --memory=1Gi `
-  --concurrency=20 --max-instances=5 --update-env-vars "BUILD_SHA=$Commit,THREADS=20"
+  --concurrency=20 --max-instances=5 --timeout=180 --update-env-vars "BUILD_SHA=$Commit,THREADS=20"
 $BaseUrl = gcloud functions describe paper-queue-api --gen2 --project=$ProjectId `
   --region=$Region --format='value(serviceConfig.uri)'
 ```
@@ -177,11 +223,29 @@ Public ingress permits requests to reach Flask. Application routes enforce beare
 
 The Cloud Run resource is named `paper-queue-api` because the project was first deployed as Paper Queue. The public app is CorpusDesk.
 
-Enable expiration cleanup for the session and failed-login collection groups in the default Firestore database.
+Enable expiration cleanup for the session, failed-login, and usage-counter collection groups in the default Firestore database.
 
 ```powershell
 gcloud firestore fields ttls update expires_at --collection-group=sessions --enable-ttl --project=$ProjectId
 gcloud firestore fields ttls update expires_at --collection-group=login_failures --enable-ttl --project=$ProjectId
+gcloud firestore fields ttls update expires_at --collection-group=usage_counters --enable-ttl --project=$ProjectId
+```
+
+To turn on AI summaries, store an Anthropic API key in Secret Manager, let only the runtime account read it, and redeploy with the same command plus `--set-secrets`. Paste the key at the prompt rather than on the command line.
+
+```powershell
+gcloud services enable secretmanager.googleapis.com --project=$ProjectId
+Read-Host 'Anthropic API key' -MaskInput | gcloud secrets create anthropic-api-key --data-file=- --project=$ProjectId
+gcloud secrets add-iam-policy-binding anthropic-api-key --project=$ProjectId `
+  --member="serviceAccount:$Runtime" --role=roles/secretmanager.secretAccessor
+# Add to the deploy command above:  --set-secrets=ANTHROPIC_API_KEY=anthropic-api-key:latest
+```
+
+Make an existing account an administrator, or turn it back into a reader:
+
+```powershell
+& .\.venv\Scripts\python.exe scripts\set_role.py $ProjectId <username> admin
+& .\.venv\Scripts\python.exe scripts\set_role.py $ProjectId <username> reader
 ```
 
 ## Verify and demonstrate
@@ -203,13 +267,14 @@ Omit `--pause` for a continuous acceptance run. Add `--intake` to check that jou
 | Option 2, HTTPS | Open the Cloud Run HTTPS URL and perform the live requests over TLS. |
 | Option 2, hashed authentication | Show the scrypt call and token digest lookup in `auth.py`, wrong-password rejection, the `429` lockout after five failures, and revocation at logout. |
 | Option 2, account access management | Bob gets `404` for Alice's paper and its citation. His separate queue has its own counts. A password change or sign out everywhere revokes every token. Account deletion requires the password and removes all of the account's data. |
+| Option 2, application roles | Sign in as an administrator to show the badge, account table, lockout unlock, and audit log. Then show a reader getting `403` from `/api/admin/overview` and that refusal appearing in the audit log. |
 | Option 2, database role-based access | Show the runtime service account's `roles/datastore.user` grant in Google Cloud IAM. It uses its attached identity without a user-managed key. Anonymous Firestore access returns `403`. [Firestore IAM roles](https://docs.cloud.google.com/firestore/native/docs/security/iam) |
 
 The Firestore IAM grant controls which cloud identity can access the database. Flask checks each user's session and restricts every paper lookup to that user's queue.
 
 ### Optional recording walkthrough
 
-This sequence takes about 13 minutes. Open Firestore and sign in with a disposable browser account at `"$BaseUrl/app"` before recording. Start the smoke test with `--pause`.
+This sequence takes about 14 minutes. Open Firestore and sign in with a disposable browser account at `"$BaseUrl/app"` before recording. Start the smoke test with `--pause`.
 
 | Time | What to show |
 | --- | --- |
@@ -218,14 +283,17 @@ This sequence takes about 13 minutes. Open Firestore and sign in with a disposab
 | 3:30–6:30 | Step through import `201` with `Location`, the saved paper and BibTeX `200`, and the notes and status update. |
 | 6:30–8:30 | At the smoke test's Firestore pause after the update, show its paper document, notes, and status. Show the account subcollection and the session document ID format and expiry. Resume to show the repeat import returning `200` with the preserved note and the count moving from `to_read` to `reading`. |
 | 8:30–12:00 | Show the HTTPS origin and security headers, the scrypt and digest calls in `auth.py`, wrong-password rejection, Bob's cross-account `404` responses, and both queues' counts. Show the lockout `429`, the password change revoking both sessions, and account deletion. Open the browser's **Account** panel. Briefly show the runtime account's Firestore role on the IAM page. |
-| 12:00–13:00 | Show the README API and data-model tables and the source modules for the documented behavior. |
+| 12:00–13:30 | Sign in as the administrator: show the overview, the reader's `403` in the audit log, and unlock or disable a test account. Open a paper's **Details** to show the OpenAlex abstract and a stored summary, then search the library for a phrase from it. |
+| 13:30–14:15 | Show the README API and data-model tables and the source modules for the documented behavior. |
 
 ## Files and references
 
 - `main.py` wires the Flask application, JSON errors, and Cloud Run functions entry point.
 - `db.py` shares the Firestore SDK client. `auth.py` implements accounts and bearer tokens.
-- `papers.py` implements account-scoped CRUD and shortlist routes. `crossref.py` handles provider calls and DOI normalization.
-- `web/corpusdesk/` contains the same-origin browser workspace: `app.js` for the queue, `intake.js` for journal and shortlist review, and `account.js` for the account and security panel.
+- `papers.py` implements account-scoped CRUD and shortlist routes. `crossref.py` handles provider calls, abstracts, and DOI normalization. `openalex.py` adds citations, topics, open-access links, and missing abstracts.
+- `library.py` implements collections and ranked library search. `summaries.py` calls Claude with daily quotas. `admin.py` implements the administrator routes and audit log.
+- `web/corpusdesk/` contains the same-origin browser workspace: `app.js` for the queue, `intake.js` for journal and shortlist review, `account.js` for the account and security panel, `library.js` for search, collections, bulk actions, the board, and the weekly chart, `details.js` for the paper dialog and summaries, `admin.js` for the administrator panel, and `guide.js` for the checklist, help, and shortcuts.
+- `scripts/set_role.py` grants or revokes the administrator role. `fake_firestore.py` is an in-memory Firestore stand-in used by `test_library.py`, `test_admin.py`, and `test_summaries.py`; it is not deployed.
 - `scripts/smoke_test.py` drives the live checks, and `scripts/load_test.py` runs many readers at once. The `test_*.py` modules verify local API contracts and browser asset serving. `test_security.py` covers the lockout, account security routes, tags, and response headers. `test_capacity.py` covers the shared cache, single fetches, Crossref slots, and the rate-limit retry.
 - The password workflow follows the [Flask tutorial](https://flask.palletsprojects.com/en/stable/tutorial/views/) pattern. CorpusDesk uses its own Firestore-backed bearer session and document ownership implementation.
-- The deployment and SDK usage follow [Google Cloud's Flask quickstart](https://docs.cloud.google.com/run/docs/quickstarts/build-and-deploy/deploy-python-service) and [Firestore Python examples](https://github.com/GoogleCloudPlatform/python-docs-samples/blob/main/firestore/cloud-client/snippets.py). Metadata comes from the [Crossref REST API](https://api.crossref.org/).
+- The deployment and SDK usage follow [Google Cloud's Flask quickstart](https://docs.cloud.google.com/run/docs/quickstarts/build-and-deploy/deploy-python-service) and [Firestore Python examples](https://github.com/GoogleCloudPlatform/python-docs-samples/blob/main/firestore/cloud-client/snippets.py). Metadata comes from the [Crossref REST API](https://api.crossref.org/) and the [OpenAlex API](https://docs.openalex.org/). Summaries use the [Claude API](https://docs.claude.com/) through the official `anthropic` Python SDK.
