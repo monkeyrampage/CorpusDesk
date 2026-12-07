@@ -1,14 +1,39 @@
 """Exercise the deployed API with two disposable accounts and no printed secrets."""
 
 from argparse import ArgumentParser
+import json
 from secrets import token_hex, token_urlsafe
+from urllib.parse import urlsplit
 
 import requests
+
+
+def show(values):
+    """Print a short, terminal-safe JSON sample of explicitly chosen fields."""
+    print('  ' + json.dumps(values, ensure_ascii=True), flush=True)
+
+
+def paper_excerpt(paper):
+    """Select public metadata and the disposable paper's reading state."""
+    excerpt = {
+        'doi': paper['doi'][:100],
+        'title': paper['title'][:100],
+        'authors': [author[:50] for author in paper['authors'][:3]],
+        'year': paper['year'],
+        'source': paper['source'],
+    }
+    if 'status' in paper:
+        excerpt['status'] = paper['status']
+        excerpt['notes'] = paper['notes'][:100]
+    return excerpt
 
 
 def run(base_url, pause):
     """Run the rubric walkthrough, raising on any unexpected response."""
     counter = 0
+
+    def section(title):
+        print(f'\n=== {title} ===', flush=True)
 
     def call(actor, method, path, expected, *, token=None, body=None, params=None):
         nonlocal counter
@@ -17,17 +42,31 @@ def run(base_url, pause):
             input(f'[{counter:02}] {actor} {method} {path}. Press Enter to send. ')
         headers = {'Authorization': f'Bearer {token}'} if token else {}
         response = requests.request(method, f'{base_url}{path}', headers=headers,
-                                    json=body, params=params, timeout=30)
+                                    json=body, params=params, timeout=30, allow_redirects=False)
         print(f'[{counter:02}] {actor} {method} {path} -> {response.status_code}', flush=True)
         assert response.status_code == expected, f'Expected HTTP {expected} at step {counter}'
         return response
+
+    def stats(actor, token, *, to_read=0, reading=0, read=0):
+        result = call(actor, 'GET', '/api/stats', 200, token=token).json()
+        expected = {'to_read': to_read, 'reading': reading, 'read': read}
+        assert result == expected and all(type(count) is int for count in result.values())
+        show(result)
 
     suffix = token_hex(4)
     alice = {'username': f'alice_{suffix}', 'password': token_urlsafe(24)}
     bob = {'username': f'bob_{suffix}', 'password': token_urlsafe(24)}
 
-    call('Public', 'GET', '/', 200)
+    section('Cloud Run and Option 2 | HTTPS and hashed authentication')
+    print(f'  Browser demo: {base_url}/app', flush=True)
+    health = call('Public', 'GET', '/', 200).json()
+    assert health['status'] == 'ok'
+    show({'status': health['status'], 'commit': health.get('commit')})
+    page = call('Public', 'GET', '/app', 200)
+    assert page.headers['Content-Type'].split(';')[0] == 'text/html'
+    assert 'Paper Queue' in page.text
     call('Public', 'GET', '/api/papers', 401)
+    call('Public', 'GET', '/api/stats', 401)
     call('Alice', 'POST', '/api/auth/register', 201, body=alice)
     call('Alice', 'POST', '/api/auth/register', 409, body=alice)
     call('Alice', 'POST', '/api/auth/login', 401,
@@ -36,46 +75,77 @@ def run(base_url, pause):
     call('Bob', 'POST', '/api/auth/register', 201, body=bob)
     b = call('Bob', 'POST', '/api/auth/login', 200, body=bob).json()['token']
 
-    items = call('Alice', 'GET', '/api/search', 200, token=a,
-                 params={'q': 'serverless computing'}).json()['items']
+    section('External REST service | Crossref search')
+    search = call('Alice', 'GET', '/api/search', 200, token=a,
+                  params={'q': 'serverless computing', 'rows': 1}).json()
+    items = search['items']
     assert items, 'Crossref did not return any importable results'
     doi = items[0]['doi']
-    print(f'  Crossref result: {items[0]["title"]} ({doi})')
+    show({'query': search['query'], 'items': [paper_excerpt(items[0])]})
+
+    section('REST CRUD | import, read, and update')
     added = call('Alice', 'POST', '/api/papers', 201, token=a, body={'doi': doi})
     paper = added.json()
     assert paper['source'] == 'Crossref' and paper['doi'] == doi
     path = f'/api/papers/{paper["id"]}'
     assert added.headers['Location'] == path
-    print(f'  Created: {added.headers["Location"]}')
+    show({'location': path, 'paper': paper_excerpt(paper)})
+    stats('Alice', a, to_read=1)
     call('Alice', 'GET', path, 200, token=a)
+    citation = call('Alice', 'GET', f'{path}/bibtex', 200, token=a)
+    assert citation.headers['Content-Type'].split(';')[0] in ('application/x-bibtex', 'text/plain')
+    assert citation.text.lstrip().startswith('@')
+    assert citation.headers['Content-Disposition'].startswith('attachment;')
     note = f'Alice reviewed this paper ({suffix})'
     update = call('Alice', 'PATCH', path, 200, token=a,
                   body={'status': 'reading', 'notes': note}).json()
     assert update['status'] == 'reading' and update['notes'] == note
+    show(paper_excerpt(update))
+
+    section('Cloud database | persisted notes, status, and repeat import')
+    print(f'  Firestore: open the Alice account with papers/{paper["id"]}', flush=True)
+    if pause:
+        input('  Press Enter to continue after showing the saved Firestore document. ')
     call('Alice', 'PATCH', path, 400, token=a, body={'status': 'banana'})
     repeat = call('Alice', 'POST', '/api/papers', 200, token=a,
-                  body={'doi': f'https://doi.org/{doi.upper()}'}).json()
+                  body={'doi': items[0]['url'].upper()}).json()
     assert repeat['id'] == paper['id'] and repeat['created_at'] == paper['created_at']
     assert repeat['notes'] == note and repeat['status'] == 'reading'
     saved = call('Alice', 'GET', '/api/papers', 200, token=a,
                  params={'status': 'reading'}).json()['items']
     assert [item['id'] for item in saved] == [paper['id']]
-    print(f'  Repeat import preserved one record, reading status and note: {repeat["notes"]}')
+    show({'items': [paper_excerpt(saved[0])]})
+    stats('Alice', a, reading=1)
 
+    section('Option 2 | separate queues and access management')
     assert call('Bob', 'GET', '/api/papers', 200, token=b).json()['items'] == []
+    stats('Bob', b)
     call('Bob', 'GET', path, 404, token=b)
+    call('Bob', 'GET', f'{path}/bibtex', 404, token=b)
     call('Bob', 'PATCH', path, 404, token=b, body={'notes': 'Unauthorized edit'})
     call('Bob', 'DELETE', path, 404, token=b)
     assert call('Alice', 'GET', path, 200, token=a).json()['notes'] == note
     b_paper = call('Bob', 'POST', '/api/papers', 201, token=b, body={'doi': doi}).json()
     assert b_paper['id'] != paper['id']
     b_path = f'/api/papers/{b_paper["id"]}'
+    stats('Bob', b, to_read=1)
+    stats('Alice', a, reading=1)
+    call('Bob', 'PATCH', b_path, 200, token=b, body={'status': 'read'})
+    stats('Bob', b, read=1)
+
+    section('REST CRUD | delete and verify')
     call('Alice', 'DELETE', path, 204, token=a)
     call('Alice', 'GET', path, 404, token=a)
+    call('Alice', 'GET', f'{path}/bibtex', 404, token=a)
+    stats('Alice', a)
     assert call('Bob', 'GET', b_path, 200, token=b).json()['doi'] == doi
     call('Bob', 'DELETE', b_path, 204, token=b)
+    stats('Bob', b)
+
+    section('Option 2 | logout revokes access')
     call('Alice', 'POST', '/api/auth/logout', 204, token=a)
     call('Alice', 'GET', '/api/papers', 401, token=a)
+    call('Alice', 'GET', f'{path}/bibtex', 401, token=a)
     call('Bob', 'POST', '/api/auth/logout', 204, token=b)
     print(f'Passed all {counter} HTTP checks against {base_url}.')
 
@@ -85,4 +155,8 @@ if __name__ == '__main__':
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--pause', action='store_true', help='Pause before each API call.')
     options = parser.parse_args()
+    origin = urlsplit(options.base_url)
+    if (origin.scheme not in ('http', 'https') or not origin.hostname or origin.username is not None
+            or origin.path not in ('', '/') or origin.query or origin.fragment):
+        parser.error('--base-url must be an HTTP(S) origin without credentials, a path, query, or fragment')
     run(options.base_url.rstrip('/'), options.pause)

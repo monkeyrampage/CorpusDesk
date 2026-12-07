@@ -1,13 +1,13 @@
 # Paper Queue
 
-Paper Queue is a private research reading list for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, import a paper by DOI, add reading notes, and track your progress. Reimporting an existing paper returns the saved copy and preserves your notes and status.
+Paper Queue is a private research reading list for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, import a paper by DOI, add reading notes, track your progress, and export a BibTeX citation. Reimporting an existing paper returns the saved copy and preserves your notes and status. Open `/app` on the service origin to use the browser interface.
 
-[Deployed HTTPS API](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
+[Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
 
 ## Architecture
 
 ```text
-Terminal smoke test or API client
+Browser app, terminal smoke test, or API client
               |
               | HTTPS and bearer token
               v
@@ -18,7 +18,17 @@ Google Cloud Run functions, running Flask
 Firestore in Native mode          Crossref
 ```
 
-Cloud Run functions terminates HTTPS. The Flask routes authorize each API request. The dedicated runtime service account uses Application Default Credentials with `roles/datastore.user`. Firestore stores accounts, session digests, and account-scoped papers. Crossref is called server-side for both search and first import. Cloud Build builds the application and Artifact Registry holds its image.
+Cloud Run functions terminates HTTPS. The Flask routes authorize each private API request. The dedicated runtime service account uses Application Default Credentials with `roles/datastore.user`. Firestore stores accounts, session digests, and account-scoped papers. Flask calls Crossref for search, first import, and BibTeX exports. Cloud Build builds the application and Artifact Registry holds its image.
+
+## Firestore data model
+
+| Document path | Stored fields |
+| --- | --- |
+| `accounts/{username}` | `password_hash` (salted scrypt), `created_at` |
+| `sessions/{token_digest}` | `user` (normalized username), `expires_at`. The document ID is the 64-character hex SHA-256 digest of the bearer token. |
+| `accounts/{username}/papers/{id}` | `doi`, `title`, `authors`, `year`, `url`, `source`, `status`, `notes`, `created_at`, `updated_at`. The ID is the hex SHA-256 digest of the username, a zero byte, and the normalized DOI. |
+
+Flask takes the account name from the session and scopes every queue operation to that account's paper subcollection. A create-only Firestore write prevents concurrent imports from overwriting existing notes. Flask rejects tokens as soon as their one-hour sessions expire. Logout deletes the current session immediately. A Firestore TTL policy on `sessions.expires_at` cleans up expired session documents asynchronously.
 
 ## API
 
@@ -27,21 +37,39 @@ Send JSON to routes with a body. Private routes require `Authorization: Bearer <
 | Method and path | Action | Success |
 | --- | --- | --- |
 | `GET /` | Check that the process is serving | `200` |
+| `GET /app` | Open the browser interface | `200` |
 | `POST /api/auth/register` | Create an account with `username` and `password` | `201` |
 | `POST /api/auth/login` | Return a one-hour bearer token | `200` |
 | `POST /api/auth/logout` | Revoke the current bearer token | `204` |
-| `GET /api/search?q=serverless%20computing` | Search Crossref, with optional `rows` from 1 to 10 | `200` |
+| `GET /api/search?q=serverless%20computing` | Search Crossref, with optional positive `rows` capped at 10 | `200` |
 | `POST /api/papers` | Import by DOI | `201` new, `200` existing |
 | `GET /api/papers` | List the current account's papers, with optional `status` filter | `200` |
 | `GET /api/papers/{id}` | Retrieve one saved paper | `200` |
+| `GET /api/papers/{id}/bibtex` | Download an `application/x-bibtex` attachment for a paper saved in the current account | `200` |
 | `PATCH /api/papers/{id}` | Update `status`, `notes`, or both | `200` |
 | `DELETE /api/papers/{id}` | Remove one saved paper | `204` |
+| `GET /api/stats` | Count the current account's papers as `{"to_read":0,"reading":0,"read":0}` | `200` |
+
+### Error responses
+
+| HTTP status | When it applies |
+| --- | --- |
+| `400 Bad Request` | Invalid JSON or invalid fields, such as an unrecognized reading status, a malformed DOI, or missing search terms. |
+| `401 Unauthorized` | Incorrect login credentials or a missing, invalid, expired, or revoked bearer token. |
+| `404 Not Found` | The route or paper is missing, the requested paper belongs to another account, or Crossref cannot find the DOI. |
+| `405 Method Not Allowed` | The route does not support the requested method. The response includes `Allow`. |
+| `409 Conflict` | The username already exists, or a competing operation removed a record during import. |
+| `413 Content Too Large` | A request body read by the API exceeds 32 KiB. |
+| `415 Unsupported Media Type` | A route that accepts JSON receives an unsupported content type. |
+| `500 Internal Server Error` | An unexpected application failure occurred. |
+| `502 Bad Gateway` | Crossref returned unexpected or invalid data. |
+| `503 Service Unavailable` | Crossref timed out, failed, or rate-limited the request. |
 
 To search, call `GET /api/search?q=serverless%20computing&rows=1` with a bearer token. The response contains `query` and `items`. Each item includes `doi`, `title`, `authors`, `year`, `url`, and `source`.
 
 To import, send `{"doi":"10.1038/nphys1170"}` to `POST /api/papers`. A new import returns `201` with a `Location` header, the Crossref fields, a paper ID, status `to_read`, an empty note, and timestamps. Repeating the call returns the stored record with `200`. Other valid statuses are `reading` and `read`.
 
-Accounts use salted scrypt password hashes. Login returns the token once and stores a SHA-256 digest with the session's expiration. A logout revokes that digest. Flask derives the account from the session and always constructs the paper path under `accounts/{username}/papers`. A lookup of another account's paper returns the same `404` as a missing record. The create-only Firestore write prevents an import from overwriting existing notes, including when two requests arrive together.
+Login returns the bearer token once. The browser keeps it in memory for the current page and shows method, path, HTTP status, and timing in the API inspector. The BibTeX endpoint checks ownership before contacting Crossref for a citation.
 
 ## Run locally
 
@@ -78,6 +106,12 @@ $BaseUrl = gcloud functions describe paper-queue-api --gen2 --project=$ProjectId
 
 Public ingress permits requests to reach Flask. Application routes enforce bearer tokens and ownership. Use the Cloud Run service URL printed by the final command as the base URL so relative `Location` headers work directly. The public health response reports the deployed Git commit.
 
+Enable expiration cleanup for the session collection group in the default Firestore database.
+
+```powershell
+gcloud firestore fields ttls update expires_at --collection-group=sessions --enable-ttl --project=$ProjectId
+```
+
 ## Verify and demonstrate
 
 ```powershell
@@ -85,17 +119,30 @@ Public ingress permits requests to reach Flask. Application routes enforce beare
 & .\.venv\Scripts\python.exe scripts\smoke_test.py --base-url $BaseUrl --pause
 ```
 
-Omit `--pause` for a continuous acceptance run. The script uses disposable accounts. It prints methods, paths, statuses, and selected reading data. It removes the test papers and revokes the tokens at the end.
+Omit `--pause` for a continuous acceptance run. The script creates two disposable accounts and prints methods, paths, statuses, and trimmed JSON samples of paper metadata and queue counts. On a successful run it removes the test papers and revokes both sessions.
 
 | Course item | Evidence to show |
 | --- | --- |
 | REST CRUD | Import, list, read, patch, delete, and confirm the deleted ID returns `404`. |
 | External REST service | A live search returns Crossref titles and DOI values. The API fetches metadata from Crossref on first import. |
-| External cloud database | During the paused demo, open Firestore and inspect the matching `accounts/{username}/papers/{id}` document after a patch. |
+| External cloud database | At the Firestore pause, open the matching `accounts/{username}/papers/{id}` document and show the saved note and status. |
 | Code and README documentation | Review the documented route modules, API contract, and deploy and verification steps. |
 | Option 2, HTTPS | Open the Cloud Run HTTPS URL and perform the live requests over TLS. |
 | Option 2, hashed authentication | Show the scrypt call and token digest lookup in `auth.py`, wrong-password rejection, and revocation at logout. |
-| Option 2, account access management | Alice's note survives an attempted edit by Bob. Bob can save the same DOI in a separate queue. |
+| Option 2, account access management | Bob gets `404` for Alice's paper and its citation. His separate queue has its own counts, and a revoked token gets `401`. |
+
+### Optional recording walkthrough
+
+This sequence takes about 13 minutes. Open Firestore and sign in with a disposable browser account at `"$BaseUrl/app"` before recording. Start the smoke test with `--pause`.
+
+| Time | What to show |
+| --- | --- |
+| 0:00–1:00 | Introduce Paper Queue, the group number, and each member's full name and student ID. Open the browser app over HTTPS, then compare the root health response's commit to `git log -1 --format=%H`. |
+| 1:00–3:30 | Use the browser's API inspector to show a Crossref search returning a DOI, title, authors, and year. In the terminal, show one sampled Crossref search response. |
+| 3:30–6:30 | Step through import `201` with `Location`, the saved paper and BibTeX `200`, and the notes and status update. |
+| 6:30–8:30 | At the smoke test's Firestore pause after the update, show its paper document, notes, and status. Show the account subcollection and the session document ID format and expiry. Resume to show the repeat import returning `200` with the preserved note and the count moving from `to_read` to `reading`. |
+| 8:30–12:00 | Show the HTTPS origin, the scrypt and digest calls in `auth.py`, wrong-password rejection, Bob's cross-account `404` responses, and both queues' counts. Show delete `204` followed by read `404` and logout `204` followed by `401`. |
+| 12:00–13:00 | Show the README API and data-model tables and the source modules for the documented behavior. |
 
 ## Files and references
 
