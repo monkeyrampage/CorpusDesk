@@ -1,8 +1,14 @@
 # CorpusDesk
 
-CorpusDesk is a private workspace for scholarly literature, built for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, import a paper by DOI, organize your reading, and export BibTeX citations. Reimporting a paper preserves your notes and reading status.
+CorpusDesk is a private workspace for scholarly literature, built for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, screen a journal, review a DOI shortlist, organize your reading, and export BibTeX citations. Reimporting a paper preserves your notes and reading status.
 
 [Open CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) · [Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
+
+## Screen a journal or review a shortlist
+
+After logging in, open **Screen a journal**, look up its title, and select the journal by its ISSN. Enter a topic, publication date range, or comma-separated title phrases to exclude. CorpusDesk searches up to 20 journal articles in Crossref for that screening run. Read the candidate metadata and use the DOI links to check the papers before selecting what to save. Topic relevance comes from Crossref's metadata search, and title exclusions apply to the returned results.
+
+To use a shortlist from a research agent, ask for one bare DOI or `doi.org` link per line. Paste up to 10 in **Review a DOI shortlist**, preview the Crossref matches and any lookup errors, then select the papers to save. Both modes keep candidates separate from your reading queue until you choose **Save selected**. A paper already in your queue keeps its reading status and notes.
 
 ## Architecture
 
@@ -42,6 +48,9 @@ Send JSON to routes with a body. Private routes require `Authorization: Bearer <
 | `POST /api/auth/login` | Return a one-hour bearer token | `200` |
 | `POST /api/auth/logout` | Revoke the current bearer token | `204` |
 | `GET /api/search?q=serverless%20computing` | Search Crossref, with optional positive `rows` capped at 10 | `200` |
+| `GET /api/journals?q=systems%20and%20software` | Find journals by title and list their ISSNs | `200` |
+| `GET /api/journals/{issn}/works` | Screen the journal using optional `q`, `from`, `to`, and `exclude` | `200` |
+| `POST /api/papers/preview` | Resolve a list of up to 10 DOI inputs and report per-item errors and duplicates | `200` |
 | `POST /api/papers` | Import by DOI | `201` new, `200` existing |
 | `GET /api/papers` | List the current account's papers, with optional `status` filter | `200` |
 | `GET /api/papers/{id}` | Retrieve one saved paper | `200` |
@@ -66,6 +75,8 @@ Send JSON to routes with a body. Private routes require `Authorization: Bearer <
 | `503 Service Unavailable` | Crossref timed out, failed, or rate-limited the request. |
 
 To search, call `GET /api/search?q=serverless%20computing&rows=1` with a bearer token. The response contains `query` and `items`. Each item includes `doi`, `title`, `authors`, `year`, `url`, and `source`.
+
+For journal screening, use `GET /api/journals/0164-1212/works?q=microservices&from=2020-01-01&to=2025-12-31`. Review the returned `items` before saving their DOIs through the import endpoint. `from` and `to` use `YYYY-MM-DD`. For a DOI shortlist, send `{"dois":["10.1038/nphys1170","https://doi.org/10.1016/j.jss.2023.111670"]}` to `POST /api/papers/preview`. The response includes `items`, `errors` with the original input and an error message, and a `duplicates` count. Preview creates no paper records.
 
 To import, send `{"doi":"10.1038/nphys1170"}` to `POST /api/papers`. A new import returns `201` with a `Location` header, the Crossref fields, a paper ID, status `to_read`, an empty note, and timestamps. Repeating the call returns the stored record with `200`. Other valid statuses are `reading` and `read`.
 
@@ -119,12 +130,12 @@ gcloud firestore fields ttls update expires_at --collection-group=sessions --ena
 & .\.venv\Scripts\python.exe scripts\smoke_test.py --base-url $BaseUrl --pause
 ```
 
-Omit `--pause` for a continuous acceptance run. The script creates two disposable accounts and prints methods, paths, statuses, and trimmed JSON samples of paper metadata and queue counts. On a successful run it removes the test papers and revokes both sessions.
+Omit `--pause` for a continuous acceptance run. Add `--intake` to check that journal lookup and a mixed DOI shortlist return candidates without adding them to the reading queue. The script creates two disposable accounts and prints methods, paths, statuses, and trimmed JSON samples of paper metadata and queue counts. On a successful run it removes the test papers and revokes both sessions.
 
 | Course item | Evidence to show |
 | --- | --- |
 | REST CRUD | Import, list, read, patch, delete, and confirm the deleted ID returns `404`. |
-| External REST service | A live search returns Crossref titles and DOI values. The API fetches metadata from Crossref on first import. |
+| External REST service | A live search returns Crossref titles and DOI values. The API also screens journal metadata, previews DOI shortlists, and fetches metadata on first import. |
 | External cloud database | At the Firestore pause, open the matching `accounts/{username}/papers/{id}` document and show the saved note and status. |
 | Code and README documentation | Review the documented route modules, API contract, and deploy and verification steps. |
 | Option 2, HTTPS | Open the Cloud Run HTTPS URL and perform the live requests over TLS. |
@@ -138,7 +149,7 @@ This sequence takes about 13 minutes. Open Firestore and sign in with a disposab
 | Time | What to show |
 | --- | --- |
 | 0:00–1:00 | Introduce CorpusDesk, the group number, and each member's full name and student ID. Open the browser app over HTTPS, then compare the root health response's commit to `git log -1 --format=%H`. |
-| 1:00–3:30 | Use the browser's API inspector to show a Crossref search returning a DOI, title, authors, and year. In the terminal, show one sampled Crossref search response. |
+| 1:00–3:30 | Screen a journal or run a regular Crossref search. Use the browser inspector to show a candidate's DOI, title, authors, and year. |
 | 3:30–6:30 | Step through import `201` with `Location`, the saved paper and BibTeX `200`, and the notes and status update. |
 | 6:30–8:30 | At the smoke test's Firestore pause after the update, show its paper document, notes, and status. Show the account subcollection and the session document ID format and expiry. Resume to show the repeat import returning `200` with the preserved note and the count moving from `to_read` to `reading`. |
 | 8:30–12:00 | Show the HTTPS origin, the scrypt and digest calls in `auth.py`, wrong-password rejection, Bob's cross-account `404` responses, and both queues' counts. Show delete `204` followed by read `404` and logout `204` followed by `401`. |
@@ -148,7 +159,7 @@ This sequence takes about 13 minutes. Open Firestore and sign in with a disposab
 
 - `main.py` wires the Flask application, JSON errors, and Cloud Run functions entry point.
 - `db.py` shares the Firestore SDK client. `auth.py` implements accounts and bearer tokens.
-- `papers.py` implements account-scoped CRUD. `crossref.py` handles the provider and DOI normalization.
+- `papers.py` implements account-scoped CRUD and shortlist routes. `crossref.py` handles provider calls and DOI normalization.
 - `scripts/smoke_test.py` drives the live checks. `test_api.py` and `test_health.py` verify local API contracts.
 - The password workflow follows the [Flask tutorial](https://flask.palletsprojects.com/en/stable/tutorial/views/) pattern. CorpusDesk uses its own Firestore-backed bearer session and document ownership implementation.
 - The deployment and SDK usage follow [Google Cloud's Flask quickstart](https://docs.cloud.google.com/run/docs/quickstarts/build-and-deploy/deploy-python-service) and [Firestore Python examples](https://github.com/GoogleCloudPlatform/python-docs-samples/blob/main/firestore/cloud-client/snippets.py). Metadata comes from the [Crossref REST API](https://api.crossref.org/).

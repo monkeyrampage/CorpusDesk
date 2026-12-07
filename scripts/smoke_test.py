@@ -28,7 +28,7 @@ def paper_excerpt(paper):
     return excerpt
 
 
-def run(base_url, pause):
+def run(base_url, pause, intake=False):
     """Run the rubric walkthrough, raising on any unexpected response."""
     counter = 0
 
@@ -74,6 +74,25 @@ def run(base_url, pause):
     a = call('Alice', 'POST', '/api/auth/login', 200, body=alice).json()['token']
     call('Bob', 'POST', '/api/auth/register', 201, body=bob)
     b = call('Bob', 'POST', '/api/auth/login', 200, body=bob).json()['token']
+
+    if intake:
+        section('Journal screening and DOI shortlist | preview before saving')
+        journal = 'Journal of Systems and Software'
+        journals = call('Alice', 'GET', '/api/journals', 200, token=a,
+                        params={'q': journal}).json()['items']
+        issn = next(item['issn'] for item in journals if item['title'] == journal)
+        candidates = call('Alice', 'GET', f'/api/journals/{issn}/works', 200, token=a, params={
+            'q': 'microservices', 'from': '2020-01-01', 'to': '2025-12-31',
+        }).json()['items']
+        assert candidates and all(paper['type'] == 'journal-article' for paper in candidates)
+        candidate_doi = candidates[0]['doi']
+        preview = call('Alice', 'POST', '/api/papers/preview', 200, token=a, body={
+            'dois': [candidate_doi, f'https://doi.org/{candidate_doi.upper()}', 'not a DOI'],
+        }).json()
+        assert [item['doi'] for item in preview['items']] == [candidate_doi]
+        assert preview['duplicates'] == 1 and len(preview['errors']) == 1
+        show({'journal': journal, 'issn': issn, 'candidate': paper_excerpt(preview['items'][0])})
+        stats('Alice', a)
 
     section('External REST service | Crossref search')
     search = call('Alice', 'GET', '/api/search', 200, token=a,
@@ -154,9 +173,10 @@ if __name__ == '__main__':
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--pause', action='store_true', help='Pause before each API call.')
+    parser.add_argument('--intake', action='store_true', help='Also check the journal and shortlist preview.')
     options = parser.parse_args()
     origin = urlsplit(options.base_url)
     if (origin.scheme not in ('http', 'https') or not origin.hostname or origin.username is not None
             or origin.path not in ('', '/') or origin.query or origin.fragment):
         parser.error('--base-url must be an HTTP(S) origin without credentials, a path, query, or fragment')
-    run(options.base_url.rstrip('/'), options.pause)
+    run(options.base_url.rstrip('/'), options.pause, options.intake)

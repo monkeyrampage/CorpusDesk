@@ -14,6 +14,8 @@ class UiTest(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.mimetype, 'text/html')
             self.assertIn(b'<title>CorpusDesk</title>', response.data)
+            self.assertIn(b'id="journal-screen"', response.data)
+            self.assertIn(b'id="doi-shortlist"', response.data)
             policy = response.headers['Content-Security-Policy']
             self.assertIn("default-src 'none'", policy)
             self.assertIn("script-src 'self'", policy)
@@ -22,8 +24,9 @@ class UiTest(unittest.TestCase):
             self.assertNotIn('unsafe-inline', policy)
 
     def test_app_assets_are_served_from_the_same_origin(self):
-        """Check that both local resources are packaged with the Flask service."""
-        for name, mimetype in [('app.css', 'text/css'), ('app.js', 'javascript')]:
+        """Check that the local resources are packaged with the Flask service."""
+        assets = [('app.css', 'text/css'), ('app.js', 'javascript'), ('intake.js', 'javascript')]
+        for name, mimetype in assets:
             with self.subTest(name=name), app.test_client().get(f'/static/paper-queue/{name}') as response:
                 self.assertEqual(response.status_code, 200)
                 self.assertIn(mimetype, response.mimetype)
