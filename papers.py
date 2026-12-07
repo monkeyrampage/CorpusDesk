@@ -1,0 +1,145 @@
+"""Search Crossref and manage each authenticated reader's saved papers."""
+
+from datetime import UTC, datetime
+from hashlib import sha256
+import re
+
+from flask import Blueprint, abort, g, request
+from google.api_core.exceptions import Conflict, FailedPrecondition, NotFound
+
+from auth import json_object, login_required
+import crossref
+from db import get_db
+
+papers = Blueprint('papers', __name__, url_prefix='/api')
+STATUSES = ('to_read', 'reading', 'read')
+PAPER_ID = re.compile(r'[0-9a-f]{64}')
+
+
+def my_papers():
+    """Limit every database operation to the account identified by the token."""
+    return get_db().collection('accounts').document(g.user).collection('papers')
+
+
+def serialize(snapshot):
+    """Return stored fields with the ID and ISO 8601 timestamps."""
+    return serialize_record(snapshot.id, snapshot.to_dict())
+
+
+def serialize_record(paper_id, record):
+    """Convert a new or stored record to the shared API response shape."""
+    return {'id': paper_id, **{
+        key: value.isoformat() if isinstance(value, datetime) else value
+        for key, value in record.items()
+    }}
+
+
+def owned_document(paper_id):
+    """Return a path for a valid item ID within the current user's queue."""
+    if not PAPER_ID.fullmatch(paper_id):
+        abort(404, 'Paper not found.')
+    return my_papers().document(paper_id)
+
+
+def read_existing(document):
+    """Read a saved record or reject an ID missing from the current user's queue."""
+    result = document.get()
+    if not result.exists:
+        abort(404, 'Paper not found.')
+    return serialize(result)
+
+
+def reference_for(doi):
+    """Derive a path-safe, account-specific document ID for one DOI."""
+    key = sha256(f'{g.user}\0{doi}'.encode()).hexdigest()
+    return my_papers().document(key)
+
+
+@papers.get('/search')
+@login_required
+def search():
+    """Return a small live Crossref result set for the query."""
+    query = request.args.get('q', '').strip()
+    try:
+        rows = int(request.args.get('rows', '5'))
+    except ValueError:
+        abort(400, 'rows must be a positive integer.')
+    if not 1 <= len(query) <= 200 or rows < 1:
+        abort(400, 'Provide a 1-200 character query and positive rows.')
+    return {'query': query, 'items': crossref.search(query, min(rows, 10))}
+
+
+@papers.post('/papers')
+@login_required
+def create():
+    """Import a DOI from Crossref once per account without overwriting user work."""
+    data = json_object()
+    doi = crossref.normalize_doi(data.get('doi'))
+    if doi is None or set(data) != {'doi'}:
+        abort(400, 'Provide only a valid DOI.')
+    document = reference_for(doi)
+    saved = document.get()
+    if saved.exists:
+        return serialize(saved), 200
+    metadata = crossref.fetch(doi)
+    now = datetime.now(UTC)
+    record = {**metadata, 'status': 'to_read', 'notes': '',
+              'created_at': now, 'updated_at': now}
+    try:
+        document.create(record)
+    except Conflict:
+        saved = document.get()
+        if not saved.exists:
+            abort(409, 'Paper changed during import. Retry the request.')
+        return serialize(saved), 200
+    return serialize_record(document.id, record), 201, {'Location': f'/api/papers/{document.id}'}
+
+
+@papers.get('/papers')
+@login_required
+def list_papers():
+    """List the reader's papers newest first, optionally filtered by status."""
+    status = request.args.get('status')
+    if status is not None and status not in STATUSES:
+        abort(400, 'Unknown reading status.')
+    records = [serialize(snapshot) for snapshot in my_papers().stream()]
+    qualifying = [record for record in records if status is None or record['status'] == status]
+    return {'items': sorted(qualifying, key=lambda record: record['created_at'], reverse=True)}
+
+
+@papers.get('/papers/<paper_id>')
+@login_required
+def read(paper_id):
+    """Retrieve a saved paper belonging to the authenticated reader."""
+    return read_existing(owned_document(paper_id))
+
+
+@papers.patch('/papers/<paper_id>')
+@login_required
+def update(paper_id):
+    """Update reading status and notes on one existing saved paper."""
+    changes = json_object()
+    if not changes or changes.keys() - {'status', 'notes'}:
+        abort(400, 'Provide status, notes, or both.')
+    if 'status' in changes and changes['status'] not in STATUSES:
+        abort(400, 'Unknown reading status.')
+    if 'notes' in changes and (not isinstance(changes['notes'], str) or len(changes['notes']) > 2000):
+        abort(400, 'Notes must be a string of at most 2000 characters.')
+    document = owned_document(paper_id)
+    try:
+        document.update({**changes, 'updated_at': datetime.now(UTC)})
+    except NotFound:
+        abort(404, 'Paper not found.')
+    return read_existing(document)
+
+
+@papers.delete('/papers/<paper_id>')
+@login_required
+def delete(paper_id):
+    """Delete an existing record in the current reader's queue."""
+    document = owned_document(paper_id)
+    try:
+        document.delete(option=get_db().write_option(exists=True))
+    except (NotFound, FailedPrecondition):
+        abort(404, 'Paper not found.')
+    return '', 204
