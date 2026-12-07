@@ -218,6 +218,13 @@ class SchedulerTest(TestCase):
                                     header=self.alice['Authorization'].replace('Bearer', 'Basic'))
         self.assertEqual(response.status_code, 401)
 
+    def test_key_fetch_failure_is_a_retryable_503(self):
+        """If Google's public keys cannot be fetched, answer 503 so the scheduler retries."""
+        from google.auth.exceptions import TransportError
+        response, _ = self.run_with(error=TransportError('offline'))
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.headers['Retry-After'], '30')
+
     def test_route_is_off_until_configured(self):
         """Without the scheduler settings the route answers 503 and runs nothing."""
         with patch.dict(os.environ, {'SCHEDULER_SERVICE_ACCOUNT': '', 'SCHEDULER_AUDIENCE': ''}):

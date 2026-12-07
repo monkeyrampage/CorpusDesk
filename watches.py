@@ -239,12 +239,15 @@ def verify_scheduler_token():
     parts = request.headers.get('Authorization', '').split()
     if len(parts) != 2 or parts[0].lower() != 'bearer' or len(parts[1]) > 4096:
         abort(401, 'A Google identity token is required.')
+    from google.auth.exceptions import TransportError
     from google.auth.transport import requests as google_requests
     from google.oauth2 import id_token
     try:
         claims = id_token.verify_oauth2_token(parts[1], google_requests.Request(), audience=audience)
     except ValueError:
         abort(401, 'The identity token is invalid or expired.')
+    except TransportError:
+        abort(503, "Google's signing keys could not be fetched. Retry shortly.", retry_after=30)
     if claims.get('email') != account or claims.get('email_verified') is not True:
         abort(403, 'This identity may not run saved searches.')
 

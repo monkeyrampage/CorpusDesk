@@ -171,6 +171,24 @@ def run(base_url, pause, intake=False):
     call('Bob', 'DELETE', b_path, 204, token=b)
     stats('Bob', b)
 
+    section('Option 3 | saved searches and the Cloud Scheduler route')
+    created = call('Alice', 'POST', '/api/watches', 201, token=a,
+                   body={'query': 'serverless computing', 'name': 'Serverless'})
+    watch = created.json()
+    assert created.headers['Location'] == f"/api/watches/{watch['watch']['id']}"
+    show({'saved_search': watch['watch']['name'], 'query': watch['watch']['query'],
+          'new_papers_last_30_days': watch['new_alerts'], 'run_error': watch['run_error']})
+    alerts = call('Alice', 'GET', '/api/alerts', 200, token=a).json()['items']
+    assert len(alerts) == watch['new_alerts']
+    if alerts:
+        show({'first_new_paper': paper_excerpt(alerts[0]), 'found_by': alerts[0]['watch_name']})
+    assert call('Bob', 'GET', '/api/watches', 200, token=b).json()['items'] == []
+    call('Public', 'POST', '/api/internal/watches/run', 401)
+    call('Alice', 'POST', '/api/internal/watches/run', 401, token=a)
+    print('  Only a Google-signed token for the scheduler service account may run every saved search.', flush=True)
+    call('Alice', 'DELETE', f"/api/watches/{watch['watch']['id']}", 204, token=a)
+    assert call('Alice', 'GET', '/api/alerts', 200, token=a).json()['items'] == []
+
     section('Option 2 | logout revokes access')
     call('Alice', 'POST', '/api/auth/logout', 204, token=a)
     call('Alice', 'GET', '/api/papers', 401, token=a)
