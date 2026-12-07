@@ -91,6 +91,7 @@ class IntakeTest(TestCase):
                 article('10.1000/B', 'An EDITORIAL introduction'),
                 article('10.1000/C', 'Index of BOOK REVIEWS'),
                 {**article('10.1000/D', 'Microservices in print'), 'type': 'book'},
+                article('10.1000/E', 'Long title ' * 100 + 'Editorial'),
             ]})
 
         with patch('requests.adapters.HTTPAdapter.send', side_effect=send):

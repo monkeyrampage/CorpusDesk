@@ -97,15 +97,18 @@ def get_items(path, params):
     return items
 
 
+def primary_title(work):
+    """Return Crossref's full primary title when it is available."""
+    titles = work.get('title')
+    return titles[0] if isinstance(titles, list) and titles and isinstance(titles[0], str) else ''
+
+
 def to_record(work):
     """Select the metadata needed for a reading queue, tolerating absent fields."""
     doi = normalize_doi(work.get('DOI'))
     if doi is None:
         return None
-    title_parts = work.get('title')
-    if not isinstance(title_parts, list):
-        title_parts = []
-    title = title_parts[0] if title_parts and isinstance(title_parts[0], str) else ''
+    title = primary_title(work)[:1000]
     authors = []
     contributors = work.get('author')
     if not isinstance(contributors, list):
@@ -121,7 +124,7 @@ def to_record(work):
         year = work['issued']['date-parts'][0][0]
     except (KeyError, IndexError, TypeError):
         year = None
-    return {'doi': doi, 'title': title[:1000], 'authors': authors,
+    return {'doi': doi, 'title': title, 'authors': authors,
             'year': year if type(year) is int else None,
             'url': f'https://doi.org/{quote(doi, safe="/")}', 'source': 'Crossref'}
 
@@ -180,13 +183,11 @@ def journal_works(issn, query, start, end, exclusions):
     for work in works[:JOURNAL_WORK_ROWS]:
         if not isinstance(work, dict) or work.get('type') != 'journal-article':
             continue
-        record = to_record(work)
-        if record is None:
-            continue
-        title = record['title'].casefold()
+        title = primary_title(work).casefold()
         if any(phrase in title for phrase in exclusions):
             continue
-        records.append({'journal': '', **record, **publication_fields(work)})
+        if record := to_record(work):
+            records.append({'journal': '', **record, **publication_fields(work)})
     return records
 
 
