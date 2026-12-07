@@ -1019,6 +1019,35 @@ mark { padding: 0 0.1em; border-radius: 0.15rem; background: var(--reading-bg); 
 .toast .button { border-color: var(--paper); background: transparent; color: var(--paper); }
 .toast .button:hover:not(:disabled) { background: #ffffff22; }
 
+/* Saved searches and the new-papers inbox */
+.watches { margin-top: 1.25rem; border-top: 2px solid var(--focus); }
+.watch-form { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; align-items: end; gap: 0.6rem; }
+.watch-form label { font-size: 0.85rem; font-weight: 650; }
+.watch-form input { margin-top: 0.25rem; font-weight: 400; }
+.watch-form + .message:not(:empty) { margin-top: 0.6rem; }
+.watch-list { display: grid; gap: 0; margin: 0.75rem 0 0; padding: 0; list-style: none; }
+.watch-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem 1rem; padding-block: 0.7rem; border-top: 1px solid var(--line); }
+.watch-text { min-width: 0; overflow-wrap: anywhere; }
+.watch-query { color: var(--muted); font-size: 0.88rem; }
+.watch-text .field-hint { margin-top: 0.2rem; }
+.watch-error { color: var(--error); }
+.watch-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.4rem 0.6rem; }
+.inbox-title { display: flex; align-items: center; gap: 0.5rem; margin: 1.1rem 0 0.2rem; font: 700 1.05rem/1.3 var(--serif); }
+.inbox-title .group-count:empty { display: none; }
+.inbox-list { margin-top: 0.35rem; }
+.inbox-item .field-hint { margin-top: 0.25rem; }
+.watch-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.watch-offer .field-hint { margin-top: 0; }
+.starter { margin-top: 0.8rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-left: 3px solid var(--read); border-radius: 0.45rem; background: var(--paper); font-size: 0.9rem; }
+.starter .form-footer { margin-top: 0.6rem; }
+
+@media (max-width: 40rem) {
+  .watch-form { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .watch-form label { width: 100%; }
+  .watch-item { flex-direction: column; }
+  .watch-actions { justify-content: flex-start; }
+}
+
 @media (max-width: 55rem) {
   .shell { width: min(calc(100% - 2rem), 46rem); }
   .desk { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }

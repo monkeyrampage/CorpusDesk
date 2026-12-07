@@ -98,6 +98,7 @@ def overview():
         'active_sessions': sum(row['active_sessions'] for row in rows),
         'locked_usernames': len(locked_usernames(database, now)),
         'summaries_today': fields(today).get('count', 0),
+        'saved_searches': int(database.collection_group('watches').count().get()[0][0].value),
     }
 
 

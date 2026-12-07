@@ -14,7 +14,7 @@ from unittest.mock import patch
 from google.api_core.exceptions import Conflict, NotFound
 from google.cloud.firestore_v1.transforms import ArrayRemove, ArrayUnion, Increment, Sentinel
 
-MODULES = ('auth', 'papers', 'library', 'summaries', 'admin')
+MODULES = ('auth', 'papers', 'library', 'summaries', 'admin', 'watches')
 ID_ALPHABET = string.ascii_letters + string.digits
 
 
@@ -73,6 +73,10 @@ class Document:
     def collection(self, name):
         return Collection(self.store, f'{self.path}/{name}')
 
+    @property
+    def parent(self):
+        return Collection(self.store, self.path.rsplit('/', 1)[0])
+
 
 def apply_changes(current, changes):
     """Apply plain values and the Increment, ArrayUnion, ArrayRemove, and DELETE_FIELD transforms."""
@@ -108,25 +112,36 @@ def matches(data, condition):
 class Query:
     """A filtered, ordered, limited view of one collection."""
 
-    def __init__(self, store, path, filters=(), order=None, size=None):
+    def __init__(self, store, path, filters=(), order=None, size=None, group=False):
         self.store, self.path = store, path
-        self.filters, self.order, self.size = list(filters), order, size
+        self.filters, self.order, self.size, self.group = list(filters), order, size, group
+
+    def _copy(self, **changes):
+        options = {'filters': self.filters, 'order': self.order, 'size': self.size, 'group': self.group,
+                   **changes}
+        return Query(self.store, self.path, **options)
 
     def where(self, filter):
-        return Query(self.store, self.path, self.filters + [filter], self.order, self.size)
+        return self._copy(filters=self.filters + [filter])
 
     def order_by(self, field, direction='ASCENDING'):
-        return Query(self.store, self.path, self.filters, (field, direction), self.size)
+        return self._copy(order=(field, direction))
 
     def limit(self, count):
-        return Query(self.store, self.path, self.filters, self.order, count)
+        return self._copy(size=count)
+
+    def _member(self, path):
+        """A direct child of this collection, or of any collection with this name for a group query."""
+        if self.group:
+            parts = path.split('/')
+            return len(parts) >= 2 and len(parts) % 2 == 0 and parts[-2] == self.path
+        prefix = self.path + '/'
+        return path.startswith(prefix) and '/' not in path[len(prefix):]
 
     def stream(self, **_):
-        prefix = self.path + '/'
         with self.store.lock:
             rows = [(path, dict(data)) for path, data in self.store.data.items()
-                    if path.startswith(prefix) and '/' not in path[len(prefix):]
-                    and all(matches(data, condition) for condition in self.filters)]
+                    if self._member(path) and all(matches(data, condition) for condition in self.filters)]
         if self.order:
             field, direction = self.order
             rows.sort(key=lambda row: row[1].get(field) or datetime.min,
@@ -149,6 +164,11 @@ class Collection(Query):
 
     def __init__(self, store, path):
         super().__init__(store, path)
+        self.id = path.rsplit('/', 1)[-1]
+
+    @property
+    def parent(self):
+        return Document(self.store, self.path.rsplit('/', 1)[0]) if '/' in self.path else None
 
     def document(self, name=None):
         name = name or ''.join(secrets.choice(ID_ALPHABET) for _ in range(20))
@@ -189,6 +209,9 @@ class FakeFirestore:
 
     def collection(self, name):
         return Collection(self, name)
+
+    def collection_group(self, name):
+        return Query(self, name, group=True)
 
     def get_all(self, references):
         return [reference.get() for reference in references]

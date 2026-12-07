@@ -358,6 +358,24 @@ def journal_candidates(issn, query, start, end):
     return candidates
 
 
+RECENT_TYPES = ('journal-article', 'proceedings-article', 'posted-content')
+
+
+def recent_works(query, since, rows):
+    """Return the most relevant papers registered in Crossref on or after a date (YYYY-MM-DD)."""
+    def lookup():
+        filters = [f'from-created-date:{since}'] + [f'type:{kind}' for kind in RECENT_TYPES]
+        works = get_items('/works', {'query.bibliographic': query, 'rows': rows, 'filter': ','.join(filters),
+                                     'select': 'DOI,title,author,issued,container-title,type'})
+        records = []
+        for work in works[:rows]:
+            if isinstance(work, dict) and primary_title(work).strip() and (record := to_record(work)):
+                records.append({'journal': '', **record, **publication_fields(work)})
+        return records
+
+    return cached(('recent', query, since, rows), lookup)
+
+
 def fetch(doi, *, include_publication=False, include_abstract=False):
     """Retrieve a single work using its normalized DOI, with no client metadata."""
     def lookup():

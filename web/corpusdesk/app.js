@@ -242,6 +242,7 @@ function closeSession(text, tone) {
   detailsDesk.reset();
   adminDesk.reset();
   guideDesk.reset();
+  watchDesk.reset();
   renderResults();
   renderStats();
   clearInspector(true);
@@ -386,6 +387,7 @@ async function startSession(session) {
   detailsDesk.start(session);
   libraryDesk.start(session);
   guideDesk.start(session);
+  watchDesk.start(session);
 }
 
 byId("logout").addEventListener("click", async () => {
@@ -514,6 +516,7 @@ byId("discovery-form").addEventListener("submit", async (event) => {
   input.readOnly = true;
   submit.disabled = true;
   submit.textContent = importMode ? "Importing…" : "Searching…";
+  byId("watch-offer").hidden = true;
   if (importMode) {
     await importDoi(query, session);
   } else {
@@ -527,6 +530,7 @@ byId("discovery-form").addEventListener("submit", async (event) => {
       state.results = data.items;
       renderResults();
       const count = state.results.length;
+      watchDesk.offerSearch(query);
       message(byId("discovery-feedback"), count > 0
         ? `${count} result${count === 1 ? "" : "s"} from Crossref.`
         : "No matching papers. Try a different title, author, or topic.");
@@ -770,6 +774,7 @@ function renderQueue() {
   else if (!orderedPapers.length) emptyText = searching ? "No saved paper matches every word. Try fewer words." : "No papers match these filters.";
   message(byId("queue-feedback"), emptyText);
   libraryDesk.afterRender(allPapers);
+  watchDesk.afterRender(allPapers);
 }
 
 function csvCell(value) {

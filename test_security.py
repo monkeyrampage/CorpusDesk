@@ -43,9 +43,9 @@ class FakeDatabase:
             reference = Mock(name=f'{collection}/{name}')
             if collection == 'accounts':
                 reference.get.return_value = snapshot(self.account_fields)
-                children = {'papers': Mock(name='papers'), 'collections': Mock(name='collections')}
-                children['papers'].list_documents.return_value = self.paper_refs
-                children['collections'].list_documents.return_value = []
+                children = {name: Mock(name=name) for name in ('papers', 'collections', 'watches', 'alerts')}
+                for name, child in children.items():
+                    child.list_documents.return_value = self.paper_refs if name == 'papers' else []
                 reference.collection.side_effect = children.__getitem__
             elif collection == 'login_failures':
                 reference.get.return_value = snapshot(self.failure_fields)

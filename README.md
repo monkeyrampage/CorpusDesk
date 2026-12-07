@@ -1,8 +1,22 @@
 # CorpusDesk
 
-CorpusDesk is a private workspace for scholarly literature, built for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, screen a journal, review a DOI shortlist, organize your reading with statuses, notes, and tags, and export BibTeX citations or a CSV of your queue. Each saved paper keeps its abstract, citation count, and topics, so a library of hundreds of papers stays searchable by full text. Collections, a drag-and-drop board, bulk actions, and optional Claude summaries help you work through it. Reimporting a paper preserves your notes, tags, and reading status. Accounts are protected by hashed passwords, expiring tokens, a failed-login lockout, password change, sign-out everywhere, and self-service account deletion. Administrators get a separate view of accounts, lockouts, and an audit log.
+CorpusDesk is a private workspace for scholarly literature, built for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, screen a journal, review a DOI shortlist, organize your reading with statuses, notes, and tags, and export BibTeX citations or a CSV of your queue. Each saved paper keeps its abstract, citation count, and topics, so a library of hundreds of papers stays searchable by full text. Collections, a drag-and-drop board, bulk actions, and optional Claude summaries help you work through it. Saved searches rerun every morning on Google Cloud Scheduler and collect newly registered papers in an inbox. Reimporting a paper preserves your notes, tags, and reading status. Accounts are protected by hashed passwords, expiring tokens, a failed-login lockout, password change, sign-out everywhere, and self-service account deletion. Administrators get a separate view of accounts, lockouts, and an audit log.
 
 [Open CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) · [Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
+
+## For the instructor: try it yourself
+
+1. Open [CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) and choose **Create an account**. Pick any username (3–30 letters, digits, or underscores) and a password of at least 10 characters that does not contain the username.
+2. Log in. Your library is empty and private to you. Press **Load sample papers** to import eight well-known papers on cloud systems, AI, and data science, or search Crossref yourself.
+3. Things to try:
+   - open **Details** on a paper for its abstract, citations, topics, and citations to copy;
+   - add tags and notes;
+   - press **B** for the board and drag cards between columns;
+   - search your library;
+   - save a search under **Saved searches**, then come back the next morning to see what Cloud Scheduler found.
+
+   Press **?** for help. The **API inspector** on the right shows every REST call with its status code.
+4. Sessions last one hour; log in again afterwards. **Account** lets you change the password or delete the account with all of its data.
 
 ## Screen a journal or review a shortlist
 
@@ -25,6 +39,12 @@ Open **Account** in the header to see when the session ends, change the password
 - **Progress.** A weekly chart shows how many papers you finished in the last 8 weeks, with a table version for screen readers.
 - **Guidance.** A getting-started checklist follows your first steps, every control has a tooltip, and **?** opens help with the keyboard shortcuts (`/` Crossref search, `F` library search, `B` board, `?` help, `Esc` close).
 
+## Saved searches and the new-papers inbox
+
+Save a topic under **Saved searches**, or press **Watch this search** under Crossref results. CorpusDesk runs it at once against the last 30 days, then Google Cloud Scheduler reruns every saved search each morning at 07:00 Istanbul time. Each run asks Crossref for the most relevant journal articles, proceedings papers, and preprints registered since the previous run. Papers you have not seen, saved, or dismissed collect under **New papers**. **+ Save** moves one into your queue, **Dismiss** removes it for good, and **Run now** checks immediately.
+
+Each reader can keep 10 saved searches and 100 waiting papers. The scheduled route, `POST /api/internal/watches/run`, accepts only a Google-signed OIDC identity token issued to the dedicated `paper-queue-scheduler` service account for this service's URL. Any other caller gets `401` or `403`. It runs the least recently checked searches first within a two-minute budget, shares the same Crossref cache and slots as interactive searches, and writes one audit-log entry per run, which administrators see in the admin panel.
+
 ## AI summaries (optional)
 
 When the deployment has an Anthropic API key, **Details** offers **Summarize abstract** and **Summarize a PDF**. Claude (`claude-opus-5-5` by default, `SUMMARY_MODEL` to change it) returns a structured summary: main idea, methods, key findings, limitations, takeaways, and keywords. The summary is saved with the paper and becomes part of library search. An uploaded PDF (up to 10 MB) is sent to Claude for that request only and is never stored.
@@ -40,11 +60,11 @@ No API route can grant the role. A project owner runs `scripts/set_role.py` with
 ## Architecture
 
 ```text
-Browser app, terminal smoke test, or API client
-              |
-              | HTTPS and bearer token
-              v
-Google Cloud Run functions, running Flask
+Browser app, terminal smoke test, or API client      Cloud Scheduler (daily, OIDC token)
+              |                                                  |
+              | HTTPS and bearer token                           | HTTPS
+              v                                                  v
+Google Cloud Run functions, running Flask <-----------------------+
               |                     |
               | runtime IAM         | REST over HTTPS
               v                     v
@@ -61,6 +81,8 @@ Cloud Run functions terminates HTTPS. The Flask routes authorize each private AP
 | `sessions/{token_digest}` | `user` (normalized username), `expires_at`. The document ID is the 64-character hex SHA-256 digest of the bearer token. |
 | `accounts/{username}/papers/{id}` | `doi`, `title`, `authors`, `year`, `url`, `source`, `status`, `notes`, `tags`, `collections` (IDs), `created_at`, `updated_at`, and `read_at` when first marked read. Library fields: `abstract` with `abstract_source`, and from OpenAlex `openalex_id`, `citations`, `oa_url`, `topics`, `enriched_at`. An AI `summary` map holds the summary sections, `source`, `model`, and `created_at`. The ID is the hex SHA-256 digest of the username, a zero byte, and the normalized DOI. |
 | `accounts/{username}/collections/{id}` | `name`, `created_at` |
+| `accounts/{username}/watches/{id}` | A saved search: `name`, `query`, `created_at`, `last_run_at`, `last_found`, `runs`, `last_error`, and `seen` (up to 300 DOIs already suggested) |
+| `accounts/{username}/alerts/{id}` | A newly found paper: the Crossref fields, `watch_id`, `watch_name`, `found_at`. The ID equals the paper ID the DOI would get when saved. |
 | `login_failures/{username}-{window}` | `count` of failed password checks in one 15-minute window, `expires_at` at the end of that window. |
 | `usage_counters/{name}-{date}` | Daily AI summary `count` per reader (`summaries-{username}`) and for the service (`summaries-all`), `expires_at` two days later. |
 | `audit_log/{auto id}` | `at`, `actor`, `action` (`disable`, `enable`, `sign-out`, `delete`, `unlock`, or `denied`), `target` |
@@ -100,6 +122,13 @@ Send JSON to routes with a body. Private routes require `Authorization: Bearer <
 | `POST /api/collections` | Create a collection with `name` | `201` with `Location` |
 | `PATCH /api/collections/{id}` | Rename a collection | `200` |
 | `DELETE /api/collections/{id}` | Delete a collection and remove it from its papers, which stay saved | `204` |
+| `GET /api/watches` | List the account's saved searches | `200` |
+| `POST /api/watches` | Save a search with `query` and an optional `name`, then run it once; the body reports `new_alerts` and any `run_error` | `201` with `Location` |
+| `POST /api/watches/{id}/run` | Run one saved search now | `200` |
+| `DELETE /api/watches/{id}` | Delete a saved search and the unsaved papers it found | `204` |
+| `GET /api/alerts` | List newly found papers, newest first | `200` |
+| `DELETE /api/alerts/{id}` | Dismiss one newly found paper | `204` |
+| `POST /api/internal/watches/run` | Rerun every saved search; Cloud Scheduler only, with a Google OIDC token | `200` |
 | `GET /api/admin/overview` | Administrator totals | `200` |
 | `GET /api/admin/users` | Accounts with role, status, paper and session counts, and dates | `200` |
 | `PATCH /api/admin/users/{username}` | Disable (also revoking sessions) or re-enable a reader with `{"disabled": true}` | `200` |
@@ -156,6 +185,7 @@ Login returns the bearer token once. The browser keeps it in memory for the curr
 | Disabled or compromised reader | Disabling an account revokes its sessions and blocks sign-in with `403`. | `admin.py`, `auth.py` |
 | Prompt injection through paper text | Paper text goes to Claude as untrusted data under a fixed system prompt. The reply must match a JSON schema, and each field is length-limited and rendered as text. | `summaries.py` |
 | AI cost abuse | Daily per-reader and service-wide summary limits, counted in Firestore before Claude is called. PDFs are limited to 10 MB and the summary route alone accepts large bodies. | `summaries.py` |
+| Forged scheduled runs | The scheduler route verifies Google's signature, the audience (this service's URL), and that the token belongs to `paper-queue-scheduler`. That account holds no project roles. | `watches.py`, Cloud Scheduler |
 | Secret handling | The Anthropic key is stored in Secret Manager and exposed only to the runtime service account, never to the browser or the repository. | Secret Manager |
 | Database exposure | Only the dedicated runtime service account holds `roles/datastore.user`. It uses no user-managed key, and anonymous Firestore requests return `403`. | Google Cloud IAM |
 
@@ -214,9 +244,28 @@ $Commit = (git rev-parse HEAD).Trim()
 gcloud functions deploy paper-queue-api --gen2 --project=$ProjectId --region=$Region `
   --runtime=python313 --source=. --entry-point=paper_queue_http --trigger-http `
   --allow-unauthenticated --service-account=$Runtime --cpu=1 --memory=1Gi `
-  --concurrency=20 --max-instances=5 --timeout=180 --update-env-vars "BUILD_SHA=$Commit,THREADS=20"
+  --concurrency=20 --max-instances=5 --timeout=180 `
+  --update-env-vars "BUILD_SHA=$Commit,THREADS=20,SCHEDULER_SERVICE_ACCOUNT=$Scheduler,SCHEDULER_AUDIENCE=$BaseUrl"
+```
+
+`$Scheduler` is `paper-queue-scheduler@$ProjectId.iam.gserviceaccount.com` and `$BaseUrl` is the service URL. On a first deploy, leave out the two scheduler variables, read the URL, then deploy again with them:
+
+```powershell
 $BaseUrl = gcloud functions describe paper-queue-api --gen2 --project=$ProjectId `
   --region=$Region --format='value(serviceConfig.uri)'
+```
+
+Create the daily job for saved searches. The scheduler account needs no project role, because the application itself verifies its identity token.
+
+```powershell
+gcloud services enable cloudscheduler.googleapis.com --project=$ProjectId
+gcloud iam service-accounts create paper-queue-scheduler --project=$ProjectId `
+  --display-name='CorpusDesk saved-search scheduler'
+gcloud scheduler jobs create http corpusdesk-saved-searches --project=$ProjectId --location=$Region `
+  --schedule='0 7 * * *' --time-zone='Europe/Istanbul' --http-method=POST `
+  --uri="$BaseUrl/api/internal/watches/run" --attempt-deadline=180s `
+  --oidc-service-account-email=$Scheduler --oidc-token-audience=$BaseUrl
+gcloud scheduler jobs run corpusdesk-saved-searches --project=$ProjectId --location=$Region  # run once now
 ```
 
 Public ingress permits requests to reach Flask. Application routes enforce bearer tokens and ownership. Use the Cloud Run service URL printed by the final command as the base URL so relative `Location` headers work directly. The public health response reports the deployed Git commit.
@@ -268,6 +317,7 @@ Omit `--pause` for a continuous acceptance run. Add `--intake` to check that jou
 | Option 2, hashed authentication | Show the scrypt call and token digest lookup in `auth.py`, wrong-password rejection, the `429` lockout after five failures, and revocation at logout. |
 | Option 2, account access management | Bob gets `404` for Alice's paper and its citation. His separate queue has its own counts. A password change or sign out everywhere revokes every token. Account deletion requires the password and removes all of the account's data. |
 | Option 2, application roles | Sign in as an administrator to show the badge, account table, lockout unlock, and audit log. Then show a reader getting `403` from `/api/admin/overview` and that refusal appearing in the audit log. |
+| Option 3, approved extras | Saved searches run daily by Cloud Scheduler with a verified OIDC token, the searchable library with OpenAlex enrichment and collections, Claude summaries with daily quotas (enabled when an API key is set), and the administrator view with its audit log. |
 | Option 2, database role-based access | Show the runtime service account's `roles/datastore.user` grant in Google Cloud IAM. It uses its attached identity without a user-managed key. Anonymous Firestore access returns `403`. [Firestore IAM roles](https://docs.cloud.google.com/firestore/native/docs/security/iam) |
 
 The Firestore IAM grant controls which cloud identity can access the database. Flask checks each user's session and restricts every paper lookup to that user's queue.
@@ -291,8 +341,9 @@ This sequence takes about 14 minutes. Open Firestore and sign in with a disposab
 - `main.py` wires the Flask application, JSON errors, and Cloud Run functions entry point.
 - `db.py` shares the Firestore SDK client. `auth.py` implements accounts and bearer tokens.
 - `papers.py` implements account-scoped CRUD and shortlist routes. `crossref.py` handles provider calls, abstracts, and DOI normalization. `openalex.py` adds citations, topics, open-access links, and missing abstracts.
+- `watches.py` implements saved searches, the new-papers inbox, and the Cloud Scheduler route.
 - `library.py` implements collections and ranked library search. `summaries.py` calls Claude with daily quotas. `admin.py` implements the administrator routes and audit log.
-- `web/corpusdesk/` contains the same-origin browser workspace: `app.js` for the queue, `intake.js` for journal and shortlist review, `account.js` for the account and security panel, `library.js` for search, collections, bulk actions, the board, and the weekly chart, `details.js` for the paper dialog and summaries, `admin.js` for the administrator panel, and `guide.js` for the checklist, help, and shortcuts.
+- `web/corpusdesk/` contains the same-origin browser workspace: `app.js` for the queue, `intake.js` for journal and shortlist review, `account.js` for the account and security panel, `library.js` for search, collections, bulk actions, the board, and the weekly chart, `details.js` for the paper dialog and summaries, `admin.js` for the administrator panel, `watches.js` for saved searches and the sample library, and `guide.js` for the checklist, help, and shortcuts.
 - `scripts/set_role.py` grants or revokes the administrator role. `fake_firestore.py` is an in-memory Firestore stand-in used by `test_library.py`, `test_admin.py`, and `test_summaries.py`; it is not deployed.
 - `scripts/smoke_test.py` drives the live checks, and `scripts/load_test.py` runs many readers at once. The `test_*.py` modules verify local API contracts and browser asset serving. `test_security.py` covers the lockout, account security routes, tags, and response headers. `test_capacity.py` covers the shared cache, single fetches, Crossref slots, and the rate-limit retry.
 - The password workflow follows the [Flask tutorial](https://flask.palletsprojects.com/en/stable/tutorial/views/) pattern. CorpusDesk uses its own Firestore-backed bearer session and document ownership implementation.

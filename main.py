@@ -10,6 +10,7 @@ from auth import auth
 from library import library
 from papers import papers
 from summaries import summaries
+from watches import watches
 
 # Use a separate directory and URL so the outer Functions Framework's default
 # static handler cannot serve workspace assets before the response hooks run.
@@ -20,6 +21,7 @@ app.register_blueprint(papers)
 app.register_blueprint(library)
 app.register_blueprint(summaries)
 app.register_blueprint(admin)
+app.register_blueprint(watches)
 
 
 @app.get('/')

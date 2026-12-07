@@ -10,7 +10,7 @@ const adminDesk = (() => {
   const overviewLabels = [
     ["accounts", "Accounts"], ["active_sessions", "Active sessions"], ["papers", "Saved papers"],
     ["signups_7d", "New this week"], ["locked_usernames", "Locked usernames"],
-    ["disabled", "Disabled"], ["summaries_today", "AI summaries today"],
+    ["disabled", "Disabled"], ["summaries_today", "AI summaries today"], ["saved_searches", "Saved searches"],
   ];
 
   function when(value) {
@@ -111,7 +111,7 @@ const adminDesk = (() => {
 
   const actionLabels = {
     denied: "was refused admin access to", disable: "disabled", enable: "enabled",
-    "sign-out": "signed out", delete: "deleted", unlock: "unlocked",
+    "sign-out": "signed out", delete: "deleted", unlock: "unlocked", "scheduled-run": "ran",
   };
 
   function renderAudit(items) {

@@ -269,9 +269,9 @@ def delete_account():
 
 
 def purge_account(database, name):
-    """Delete an account with its sessions, papers, and collections."""
+    """Delete an account with its sessions, papers, collections, saved searches, and alerts."""
     account = database.collection('accounts').document(name)
     revoke_sessions(database, name)
-    for child in ('papers', 'collections'):
+    for child in ('papers', 'collections', 'watches', 'alerts'):
         delete_all(database, account.collection(child).list_documents())
     account.delete()
