@@ -16,6 +16,9 @@ DOI_RESOLVER = re.compile(r'^https?://(?:dx\.)?doi\.org/', re.IGNORECASE)
 DOI_PREFIX = re.compile(r'^doi:\s*', re.IGNORECASE)
 DOI_PATTERN = re.compile(r'10\.[0-9]{4,9}/\S+', re.ASCII)
 ASCII_LOWER = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+ISSN_PATTERN = re.compile(r'[0-9]{4}-[0-9]{3}[0-9Xx]')
+JOURNAL_ROWS = 10
+JOURNAL_WORK_ROWS = 20
 
 
 def normalize_doi(value):
@@ -37,6 +40,11 @@ def normalize_doi(value):
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
         return None
     return value
+
+
+def normalize_issn(value):
+    """Accept the hyphenated ISSN used in Crossref journal paths."""
+    return value.upper() if isinstance(value, str) and ISSN_PATTERN.fullmatch(value) else None
 
 
 @contextmanager
@@ -81,6 +89,14 @@ def get_message(path, params=None, *, allow_missing=False):
     return message
 
 
+def get_items(path, params):
+    """Read the items array from a Crossref search response."""
+    items = get_message(path, params).get('items')
+    if not isinstance(items, list):
+        abort(502, 'Crossref returned invalid search results.')
+    return items
+
+
 def to_record(work):
     """Select the metadata needed for a reading queue, tolerating absent fields."""
     doi = normalize_doi(work.get('DOI'))
@@ -110,22 +126,78 @@ def to_record(work):
             'url': f'https://doi.org/{quote(doi, safe="/")}', 'source': 'Crossref'}
 
 
+def publication_fields(work):
+    """Add bibliographic context where Crossref provides it."""
+    fields = {}
+    titles = work.get('container-title')
+    if isinstance(titles, list) and titles and isinstance(titles[0], str) and titles[0]:
+        fields['journal'] = titles[0][:1000]
+    if isinstance(kind := work.get('type'), str) and kind:
+        fields['type'] = kind
+    return fields
+
+
 def search(query, rows):
     """Return a bounded list of importable Crossref results."""
-    result = get_message('/works', {'query.bibliographic': query, 'rows': rows,
-                                   'select': 'DOI,title,author,issued'})
-    works = result.get('items')
-    if not isinstance(works, list):
-        abort(502, 'Crossref returned invalid search results.')
+    works = get_items('/works', {'query.bibliographic': query, 'rows': rows,
+                                 'select': 'DOI,title,author,issued'})
     return [record for work in works if isinstance(work, dict) and (record := to_record(work))]
 
 
-def fetch(doi):
+def search_journals(query):
+    """Resolve a name search to Crossref journals with selectable ISSNs."""
+    journals = get_items('/journals', {'query': query, 'rows': JOURNAL_ROWS})
+    records = []
+    for journal in journals[:JOURNAL_ROWS]:
+        if not isinstance(journal, dict):
+            continue
+        title = journal.get('title')
+        issns = journal.get('ISSN')
+        if not isinstance(title, str) or not title.strip() or not isinstance(issns, list):
+            continue
+        issn = next((normalized for value in issns if (normalized := normalize_issn(value))), None)
+        if issn:
+            publisher = journal.get('publisher')
+            records.append({'title': title[:1000], 'issn': issn,
+                            'publisher': publisher[:1000] if isinstance(publisher, str) else ''})
+    return records
+
+
+def journal_works(issn, query, start, end, exclusions):
+    """Screen the first 20 Crossref journal articles with case-insensitive title substrings."""
+    filters = ['type:journal-article']
+    if start:
+        filters.append(f'from-pub-date:{start}')
+    if end:
+        filters.append(f'until-pub-date:{end}')
+    params = {'filter': ','.join(filters), 'rows': JOURNAL_WORK_ROWS,
+              'select': 'DOI,title,author,issued,container-title,type'}
+    if query:
+        params['query.bibliographic'] = query
+    works = get_items(f'/journals/{issn}/works', params)
+    records = []
+    # Exclusions match the main title of these results. Do not fetch later results to fill gaps.
+    for work in works[:JOURNAL_WORK_ROWS]:
+        if not isinstance(work, dict) or work.get('type') != 'journal-article':
+            continue
+        record = to_record(work)
+        if record is None:
+            continue
+        title = record['title'].casefold()
+        if any(phrase in title for phrase in exclusions):
+            continue
+        records.append({'journal': '', **record, **publication_fields(work)})
+    return records
+
+
+def fetch(doi, *, include_publication=False):
     """Retrieve a single work using its normalized DOI, with no client metadata."""
     work = get_message(f'/works/{quote(doi, safe="")}', allow_missing=True)
     record = to_record(work)
     if record is None or record['doi'] != doi:
         abort(502, 'Crossref did not return the requested DOI.')
+    if include_publication:
+        record.update(publication_fields(work))
     return record
 
 

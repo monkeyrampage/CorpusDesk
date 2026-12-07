@@ -1,12 +1,14 @@
 """Search Crossref and manage each authenticated reader's saved papers."""
 
-from datetime import UTC, datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime
 from hashlib import sha256
 import re
 
-from flask import Blueprint, Response, abort, g, request
+from flask import Blueprint, Response, abort, current_app, g, request
 from google.api_core.exceptions import Conflict, FailedPrecondition, NotFound
 from google.cloud.firestore_v1.base_query import FieldFilter
+from werkzeug.exceptions import HTTPException
 
 from auth import json_object, login_required
 import crossref
@@ -15,6 +17,7 @@ from db import get_db
 papers = Blueprint('papers', __name__, url_prefix='/api')
 STATUSES = ('to_read', 'reading', 'read')
 PAPER_ID = re.compile(r'[0-9a-f]{64}')
+PREVIEW_LIMIT = 10
 
 
 def my_papers():
@@ -68,6 +71,90 @@ def search():
     if not 1 <= len(query) <= 200 or rows < 1:
         abort(400, 'Provide a 1-200 character query and positive rows.')
     return {'query': query, 'items': crossref.search(query, min(rows, 10))}
+
+
+@papers.get('/journals')
+@login_required
+def search_journals():
+    """Resolve a journal name to a bounded selection of Crossref journals."""
+    query = request.args.get('q', '').strip()
+    if not 1 <= len(query) <= 200:
+        abort(400, 'Provide a 1-200 character journal query.')
+    return {'items': crossref.search_journals(query)}
+
+
+def publication_date(parameter):
+    """Validate and return an optional calendar date in YYYY-MM-DD form."""
+    value = request.args.get(parameter, '').strip()
+    if not value:
+        return value
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        abort(400, f'{parameter} must be a valid date in YYYY-MM-DD format.')
+    if value != parsed.isoformat():
+        abort(400, f'{parameter} must be a valid date in YYYY-MM-DD format.')
+    return value
+
+
+@papers.get('/journals/<issn>/works')
+@login_required
+def journal_works(issn):
+    """Screen Crossref metadata for the selected journal and publication dates."""
+    issn = crossref.normalize_issn(issn)
+    if issn is None:
+        abort(400, 'Provide a hyphenated ISSN.')
+    query = request.args.get('q', '').strip()
+    if len(query) > 200:
+        abort(400, 'Use at most 200 characters for the metadata query.')
+    start, end = publication_date('from'), publication_date('to')
+    if start and end and start > end:
+        abort(400, 'The start date must be on or before the end date.')
+    exclusions = [phrase.strip().casefold() for phrase in request.args.get('exclude', '').split(',')
+                  if phrase.strip()]
+    return {'items': crossref.journal_works(issn, query, start, end, exclusions)}
+
+
+def fetch_preview(app, doi):
+    """Give each Crossref lookup the Flask context used for logging and errors."""
+    with app.app_context():
+        return crossref.fetch(doi, include_publication=True)
+
+
+@papers.post('/papers/preview')
+@login_required
+def preview():
+    """Resolve up to ten DOI inputs with per-input errors and no queue access."""
+    data = json_object()
+    inputs = data.get('dois')
+    if set(data) != {'dois'} or not isinstance(inputs, list) or len(inputs) > PREVIEW_LIMIT:
+        abort(400, f'Provide only a dois array with at most {PREVIEW_LIMIT} entries.')
+
+    app = current_app._get_current_object()
+    seen = set()
+    duplicates = 0
+    items, errors = [], []
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        lookups = []
+        for value in inputs:
+            doi = crossref.normalize_doi(value)
+            if doi is None:
+                lookups.append((value, None))
+            elif doi in seen:
+                duplicates += 1
+            else:
+                seen.add(doi)
+                lookups.append((value, executor.submit(fetch_preview, app, doi)))
+
+        for value, future in lookups:
+            if future is None:
+                errors.append({'input': value, 'error': 'Provide a valid DOI or doi.org URL.'})
+                continue
+            try:
+                items.append(future.result())
+            except HTTPException as error:
+                errors.append({'input': value, 'error': error.description})
+    return {'items': items, 'errors': errors, 'duplicates': duplicates}
 
 
 @papers.post('/papers')
