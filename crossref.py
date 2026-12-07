@@ -1,5 +1,6 @@
 """Fetch and normalize the Crossref metadata used by Paper Queue."""
 
+from contextlib import contextmanager
 import os
 import re
 from time import monotonic
@@ -9,6 +10,8 @@ from flask import abort, current_app
 import requests
 
 BASE_URL = 'https://api.crossref.org'
+BIBTEX_TYPE = 'application/x-bibtex'
+BIBTEX_MAX_BYTES = 128 * 1024
 DOI_RESOLVER = re.compile(r'^https?://(?:dx\.)?doi\.org/', re.IGNORECASE)
 DOI_PREFIX = re.compile(r'^doi:\s*', re.IGNORECASE)
 DOI_PATTERN = re.compile(r'10\.[0-9]{4,9}/\S+', re.ASCII)
@@ -36,32 +39,43 @@ def normalize_doi(value):
     return value
 
 
-def get_message(path, params=None, *, allow_missing=False):
-    """Call the fixed upstream host with bounded timeouts and JSON error handling."""
+@contextmanager
+def crossref_response(path, params=None, *, allow_missing=False, accept=None, stream=False):
+    """Call the fixed upstream host and convert transport failures to API errors."""
     params = dict(params or {})
     agent = 'PaperQueue/1.0'
     if contact := os.environ.get('CROSSREF_MAILTO'):
         agent += f' (mailto:{contact})'
         params['mailto'] = contact
+    headers = {'User-Agent': agent}
+    if accept:
+        headers['Accept'] = accept
     start = monotonic()
     try:
-        response = requests.get(f'{BASE_URL}{path}', params=params, timeout=(3, 8),
-                                headers={'User-Agent': agent}, allow_redirects=False)
+        # A no-op auth handler prevents Requests from discovering netrc credentials.
+        with requests.get(f'{BASE_URL}{path}', params=params, timeout=(3, 8), headers=headers,
+                          allow_redirects=False, stream=stream, auth=lambda prepared: prepared) as response:
+            current_app.logger.info('Crossref GET %s returned %s in %.0f ms', path,
+                                    response.status_code, 1000 * (monotonic() - start))
+            if allow_missing and response.status_code == 404:
+                abort(404, 'DOI not found in Crossref.')
+            if response.status_code == 429 or response.status_code >= 500:
+                abort(503, 'Crossref is temporarily unavailable.')
+            if response.status_code != 200:
+                abort(502, 'Crossref returned an unexpected response.')
+            yield response
     except requests.RequestException as error:
         current_app.logger.warning('Crossref GET %s failed: %s', path, type(error).__name__)
         abort(503, 'Crossref is temporarily unavailable.')
-    current_app.logger.info('Crossref GET %s returned %s in %.0f ms', path,
-                            response.status_code, 1000 * (monotonic() - start))
-    if allow_missing and response.status_code == 404:
-        abort(404, 'DOI not found in Crossref.')
-    if response.status_code == 429 or response.status_code >= 500:
-        abort(503, 'Crossref is temporarily unavailable.')
-    if response.status_code != 200:
-        abort(502, 'Crossref returned an unexpected response.')
-    try:
-        message = response.json()['message']
-    except (ValueError, KeyError, TypeError):
-        abort(502, 'Crossref returned invalid metadata.')
+
+
+def get_message(path, params=None, *, allow_missing=False):
+    """Read a Crossref JSON message object."""
+    with crossref_response(path, params, allow_missing=allow_missing) as response:
+        try:
+            message = response.json()['message']
+        except (ValueError, KeyError, TypeError):
+            abort(502, 'Crossref returned invalid metadata.')
     if not isinstance(message, dict):
         abort(502, 'Crossref returned invalid metadata.')
     return message
@@ -113,3 +127,23 @@ def fetch(doi):
     if record is None or record['doi'] != doi:
         abort(502, 'Crossref did not return the requested DOI.')
     return record
+
+
+def fetch_bibtex(doi):
+    """Retrieve a bounded UTF-8 BibTeX record using a normalized DOI."""
+    path = f'/v1/works/{quote(doi, safe="")}/transform'
+    body = bytearray()
+    with crossref_response(path, allow_missing=True, accept=BIBTEX_TYPE, stream=True) as response:
+        if response.headers.get('Content-Type', '').partition(';')[0].strip().lower() != BIBTEX_TYPE:
+            abort(502, 'Crossref did not return BibTeX.')
+        for chunk in response.iter_content(chunk_size=8192):
+            body.extend(chunk)
+            if len(body) > BIBTEX_MAX_BYTES:
+                abort(502, 'Crossref returned an oversized BibTeX record.')
+    try:
+        citation = body.decode('utf-8')
+    except UnicodeDecodeError:
+        abort(502, 'Crossref returned invalid BibTeX.')
+    if not re.match(r'\s*@[A-Za-z]+\s*[{(]', citation):
+        abort(502, 'Crossref returned invalid BibTeX.')
+    return citation

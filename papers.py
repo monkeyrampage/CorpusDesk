@@ -4,8 +4,9 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import re
 
-from flask import Blueprint, abort, g, request
+from flask import Blueprint, Response, abort, g, request
 from google.api_core.exceptions import Conflict, FailedPrecondition, NotFound
+from google.cloud.firestore_v1.base_query import FieldFilter
 
 from auth import json_object, login_required
 import crossref
@@ -107,11 +108,38 @@ def list_papers():
     return {'items': sorted(qualifying, key=lambda record: record['created_at'], reverse=True)}
 
 
+@papers.get('/stats')
+@login_required
+def stats():
+    """Count papers by status using only the current reader's Firestore index."""
+    queue = my_papers()
+    counts = {}
+    for status in STATUSES:
+        query = queue.where(filter=FieldFilter('status', '==', status))
+        result = query.count().get()
+        counts[status] = int(result[0][0].value)
+    return counts
+
+
 @papers.get('/papers/<paper_id>')
 @login_required
 def read(paper_id):
     """Retrieve a saved paper belonging to the authenticated reader."""
     return read_existing(owned_document(paper_id))
+
+
+@papers.get('/papers/<paper_id>/bibtex')
+@login_required
+def bibtex(paper_id):
+    """Download a live citation for a paper saved by the authenticated reader."""
+    record = read_existing(owned_document(paper_id))
+    doi = crossref.normalize_doi(record.get('doi'))
+    if doi is None:
+        abort(404, 'BibTeX is unavailable for this paper.')
+    return Response(crossref.fetch_bibtex(doi), mimetype=crossref.BIBTEX_TYPE, headers={
+        'Content-Disposition': f'attachment; filename="paper-{paper_id}.bib"',
+        'X-Content-Type-Options': 'nosniff',
+    })
 
 
 @papers.patch('/papers/<paper_id>')
