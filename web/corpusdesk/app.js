@@ -19,7 +19,12 @@ const state = {
   statsRequests: 0,
   inspectorRequests: [],
   inspectorGeneration: 0,
+  view: { text: "", status: "", tag: "", sort: "newest" },
+  visible: [],
 };
+
+const TAG_PATTERN = /^[a-z0-9][a-z0-9-]{0,29}$/;
+const MAX_TAGS = 8;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -187,6 +192,11 @@ function enableDesk(enabled) {
   byId("discovery-input").disabled = !enabled;
   byId("discovery-submit").disabled = !enabled;
   byId("research-intake").hidden = !enabled;
+  if (!enabled) {
+    byId("queue-tools").hidden = true;
+    byId("tag-filters").hidden = true;
+    byId("progress").hidden = true;
+  }
 }
 
 function closeSession(text, tone) {
@@ -208,8 +218,18 @@ function closeSession(text, tone) {
   byId("refresh").disabled = false;
   byId("logout").disabled = false;
   byId("paper-groups").replaceChildren();
+  state.view = { text: "", status: "", tag: "", sort: "newest" };
+  state.visible = [];
+  byId("queue-filter").value = "";
+  byId("status-filter").value = "";
+  byId("queue-sort").value = "newest";
+  message(byId("filter-summary"));
+  clearFilters.hidden = true;
+  revealPassword(false);
+  byId("auth-strength").hidden = true;
   enableDesk(false);
   intakeDesk.reset();
+  accountDesk.reset();
   renderResults();
   renderStats();
   clearInspector(true);
@@ -221,6 +241,49 @@ function closeSession(text, tone) {
   byId("username").focus();
 }
 
+function passwordStrength(value, username) {
+  if (!value) return null;
+  if (value.length < 10) return { score: 0, label: "too short, use at least 10 characters" };
+  if (username && value.toLowerCase().includes(username.toLowerCase())) {
+    return { score: 0, label: "contains the username" };
+  }
+  const variety = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((pattern) => pattern.test(value)).length;
+  let score = 1 + (value.length >= 14) + (value.length >= 18) + (variety >= 3);
+  if (/^(.)\1+$/.test(value) || /^(?:password|qwerty|0123456789|1234567890)/i.test(value)) score = 1;
+  return { score: Math.min(score, 4), label: ["", "weak", "fair", "strong", "very strong"][Math.min(score, 4)] };
+}
+
+function renderStrength(container, value, username) {
+  const result = passwordStrength(value, username);
+  container.hidden = !result;
+  if (!result) return;
+  container.dataset.score = String(result.score);
+  container.querySelector(".strength-label").textContent = `Password strength: ${result.label}`;
+}
+
+function revealPassword(show) {
+  byId("password").type = show ? "text" : "password";
+  byId("password-reveal").textContent = show ? "Hide" : "Show";
+  byId("password-reveal").setAttribute("aria-pressed", String(show));
+}
+
+byId("password-reveal").addEventListener("click", () => {
+  revealPassword(byId("password").type === "password");
+  byId("password").focus();
+});
+
+function updateAuthStrength() {
+  const container = byId("auth-strength");
+  if (state.authMode !== "register") {
+    container.hidden = true;
+    return;
+  }
+  renderStrength(container, byId("password").value, byId("username").value.trim());
+}
+
+byId("password").addEventListener("input", updateAuthStrength);
+byId("username").addEventListener("input", updateAuthStrength);
+
 function setAuthMode(mode) {
   const register = mode === "register";
   state.authMode = mode;
@@ -231,6 +294,8 @@ function setAuthMode(mode) {
   byId("password").autocomplete = register ? "new-password" : "current-password";
   byId("auth-hint").hidden = !register;
   byId("password").value = "";
+  revealPassword(false);
+  updateAuthStrength();
   message(byId("auth-feedback"));
 }
 
@@ -250,6 +315,8 @@ byId("auth-form").addEventListener("submit", async (event) => {
     password: byId("password").value,
   };
   byId("password").value = "";
+  revealPassword(false);
+  updateAuthStrength();
   message(byId("notice"));
   message(byId("auth-feedback"), authMode === "register" ? "Creating account…" : "Logging in…");
 
@@ -266,7 +333,7 @@ byId("auth-form").addEventListener("submit", async (event) => {
     if (typeof data?.token !== "string" || !Number.isFinite(expiry) || expiry <= Date.now()) {
       throw new RequestError("CorpusDesk returned an invalid session.");
     }
-    const session = { token: data.token, timer: null };
+    const session = { token: data.token, timer: null, expiresAt: expiry, username: body.username.toLowerCase() };
     state.session = session;
     session.timer = window.setTimeout(() => {
       if (isCurrent(session)) closeSession("Your session expired. Log in to continue.", "error");
@@ -274,6 +341,7 @@ byId("auth-form").addEventListener("submit", async (event) => {
     byId("account-name").textContent = body.username.toLowerCase();
     message(byId("auth-feedback"));
     enableDesk(true);
+    accountDesk.start(session);
     byId("discovery-input").focus();
     void refreshQueue(session);
     void refreshStats(session);
@@ -447,6 +515,14 @@ function renderStats(data) {
     const count = data?.[status.id];
     byId(`count-${status.id}`).textContent = Number.isInteger(count) ? count : "—";
   }
+  const total = statuses.reduce((sum, status) => sum + (Number.isInteger(data?.[status.id]) ? data[status.id] : 0), 0);
+  const read = Number.isInteger(data?.read) ? data.read : 0;
+  byId("progress").hidden = total === 0;
+  byId("progress-bar").max = total || 1;
+  byId("progress-bar").value = read;
+  byId("progress-label").textContent = total
+    ? `${read} of ${total} paper${total === 1 ? "" : "s"} read (${Math.round((100 * read) / total)}%)`
+    : "";
 }
 
 async function refreshStats(session) {
@@ -512,13 +588,81 @@ byId("refresh").addEventListener("click", () => {
   void refreshStats(session);
 });
 
+function paperTags(paper) {
+  return Array.isArray(paper.tags) ? paper.tags.filter((tag) => typeof tag === "string") : [];
+}
+
+const sorters = {
+  newest: (left, right) => Date.parse(right.created_at) - Date.parse(left.created_at),
+  oldest: (left, right) => Date.parse(left.created_at) - Date.parse(right.created_at),
+  updated: (left, right) => Date.parse(right.updated_at || right.created_at) - Date.parse(left.updated_at || left.created_at),
+  title: (left, right) => displayTitle(left).localeCompare(displayTitle(right), undefined, { sensitivity: "base" }),
+  year: (left, right) => (right.year || 0) - (left.year || 0),
+};
+
+function matchesView(paper) {
+  const { text, status, tag } = state.view;
+  if (status && paper.status !== status) return false;
+  if (tag && !paperTags(paper).includes(tag)) return false;
+  if (!text) return true;
+  const authors = Array.isArray(paper.authors) ? paper.authors : [];
+  const haystack = [displayTitle(paper), ...authors, paper.doi, paper.journal, paper.notes, paper.year, ...paperTags(paper)]
+    .filter((value) => value !== undefined && value !== null).join(" ").toLowerCase();
+  return text.toLowerCase().split(/\s+/).every((word) => haystack.includes(word));
+}
+
+function setView(changes) {
+  Object.assign(state.view, changes);
+  byId("queue-filter").value = state.view.text;
+  byId("status-filter").value = state.view.status;
+  byId("queue-sort").value = state.view.sort;
+  renderQueue();
+}
+
+function renderTagFilters(papers) {
+  const counts = new Map();
+  for (const paper of papers) {
+    for (const tag of paperTags(paper)) counts.set(tag, (counts.get(tag) || 0) + 1);
+  }
+  if (state.view.tag && !counts.has(state.view.tag)) state.view.tag = "";
+  const container = byId("tag-filters");
+  container.hidden = counts.size === 0;
+  const chips = [...counts.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([tag, count]) => {
+    const chip = button(`#${tag} ${count}`, "tag-chip");
+    chip.setAttribute("aria-pressed", String(state.view.tag === tag));
+    chip.setAttribute("aria-label", `Show papers tagged ${tag} (${count})`);
+    chip.addEventListener("click", () => setView({ tag: state.view.tag === tag ? "" : tag }));
+    return chip;
+  });
+  container.replaceChildren(element("span", "tag-filters-label", "Tags"), ...chips);
+}
+
+const clearFilters = button("Clear filters", "text-button");
+clearFilters.hidden = true;
+clearFilters.addEventListener("click", () => {
+  setView({ text: "", status: "", tag: "" });
+  byId("queue-filter").focus();
+});
+byId("filter-summary").after(clearFilters);
+
+byId("queue-filter").addEventListener("input", (event) => setView({ text: event.target.value.trim() }));
+byId("status-filter").addEventListener("change", (event) => setView({ status: event.target.value }));
+byId("queue-sort").addEventListener("change", (event) => setView({ sort: event.target.value }));
+
 function renderQueue() {
   const groups = byId("paper-groups");
   const activeControl = document.activeElement;
   const restoreFocus = groups.contains(activeControl);
-  const orderedPapers = [...state.papers.values()].sort(
-    (left, right) => Date.parse(right.created_at) - Date.parse(left.created_at),
-  );
+  const allPapers = [...state.papers.values()];
+  const orderedPapers = allPapers.filter(matchesView).sort(sorters[state.view.sort] || sorters.newest);
+  state.visible = orderedPapers;
+  renderTagFilters(allPapers);
+  const filtered = Boolean(state.view.text || state.view.status || state.view.tag);
+  byId("queue-tools").hidden = allPapers.length === 0;
+  clearFilters.hidden = !filtered;
+  message(byId("filter-summary"), filtered
+    ? `Showing ${orderedPapers.length} of ${allPapers.length} paper${allPapers.length === 1 ? "" : "s"}.`
+    : "");
 
   for (const id of state.cards.keys()) {
     if (!state.papers.has(id)) state.cards.delete(id);
@@ -551,8 +695,53 @@ function renderQueue() {
   }
   groups.replaceChildren(...sections);
   if (restoreFocus && activeControl.isConnected) activeControl.focus({ preventScroll: true });
-  message(byId("queue-feedback"), orderedPapers.length ? "" : "Your queue is empty. Search Crossref or import a DOI above.");
+  let emptyText = "";
+  if (!allPapers.length) emptyText = "Your queue is empty. Search Crossref or import a DOI above.";
+  else if (!orderedPapers.length) emptyText = "No papers match these filters.";
+  message(byId("queue-feedback"), emptyText);
 }
+
+function csvCell(value) {
+  let text = value === undefined || value === null ? "" : String(value);
+  // Spreadsheet apps run cells that start with these characters as formulas.
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function downloadFile(text, name, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = element("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+byId("export-csv").addEventListener("click", () => {
+  const papers = state.visible;
+  if (!papers.length) {
+    message(byId("notice"), "There are no papers to export.", "error");
+    return;
+  }
+  const header = ["title", "authors", "year", "journal", "doi", "url", "status", "tags", "notes", "saved_at", "updated_at"];
+  const rows = papers.map((paper) => [
+    displayTitle(paper), (Array.isArray(paper.authors) ? paper.authors : []).join("; "), paper.year,
+    paper.journal, paper.doi, paper.url, paper.status, paperTags(paper).join("; "), paper.notes,
+    paper.created_at, paper.updated_at,
+  ]);
+  const csv = "\ufeff" + [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
+  downloadFile(csv, `corpusdesk-queue-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv;charset=utf-8");
+  message(byId("notice"), `Exported ${papers.length} paper${papers.length === 1 ? "" : "s"} to CSV.`, "success");
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target.closest?.("input, textarea, select, [contenteditable='true']")) return;
+  const input = byId("discovery-input");
+  if (input.disabled) return;
+  event.preventDefault();
+  input.focus();
+});
 
 function synchronizeCard(card, paper) {
   const note = typeof paper.notes === "string" ? paper.notes : "";
@@ -560,6 +749,27 @@ function synchronizeCard(card, paper) {
   card.savedNote = note;
   card.row.dataset.status = paper.status;
   card.status.value = paper.status;
+  const tags = paperTags(paper);
+  const tagText = tags.join(", ");
+  if (card.tagInput.value === card.savedTags) card.tagInput.value = tagText;
+  card.savedTags = tagText;
+  card.tagList.hidden = tags.length === 0;
+  card.tagList.replaceChildren(...tags.map((tag) => {
+    const item = element("li");
+    const chip = button(`#${tag}`, "tag-chip");
+    chip.setAttribute("aria-label", `Show papers tagged ${tag}`);
+    chip.addEventListener("click", () => setView({ tag }));
+    item.append(chip);
+    return item;
+  }));
+}
+
+function parseTags(value) {
+  const tags = [...new Set(value.split(",").map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
+  if (tags.length > MAX_TAGS) throw new RequestError(`Use at most ${MAX_TAGS} tags.`);
+  const invalid = tags.find((tag) => !TAG_PATTERN.test(tag));
+  if (invalid) throw new RequestError(`"${invalid.slice(0, 40)}" is not a valid tag. Use letters, digits, and hyphens.`);
+  return tags;
 }
 
 function showPanel(card, name) {
@@ -609,6 +819,7 @@ function createPaperCard(paper) {
 
   const toggles = {
     notes: button("Notes"),
+    tags: button("Tags"),
     bibtex: button("BibTeX"),
     deletion: button("Delete", "button button-small button-danger"),
   };
@@ -627,6 +838,23 @@ function createPaperCard(paper) {
   notesFooter.append(saveNote);
   const noteForm = element("form", "paper-editor");
   noteForm.append(notesLabel, notesFooter);
+
+  const tagInput = element("input");
+  tagInput.type = "text";
+  tagInput.maxLength = 300;
+  tagInput.autocomplete = "off";
+  tagInput.spellcheck = false;
+  tagInput.placeholder = "thesis, chapter-2, methods";
+  const tagLabel = element("label", "", "Tags, separated by commas");
+  tagLabel.append(tagInput);
+  const saveTags = button("Save tags", "button button-small button-primary");
+  saveTags.type = "submit";
+  const tagFooter = element("div", "form-footer");
+  tagFooter.append(saveTags, element("span", "field-hint", `Up to ${MAX_TAGS} tags: lowercase letters, digits, hyphens.`));
+  const tagForm = element("form", "paper-editor");
+  tagForm.append(tagLabel, tagFooter);
+  const tagList = element("ul", "tag-list");
+  tagList.setAttribute("aria-label", "Tags");
 
   const citation = element("textarea");
   citation.rows = 7;
@@ -654,10 +882,13 @@ function createPaperCard(paper) {
     status,
     notes,
     savedNote: notes.value,
+    tagInput,
+    tagList,
+    savedTags: "",
     pending: false,
     toggles,
-    panels: { notes: noteForm, bibtex: citationPanel, deletion: confirmation },
-    controls: [status, ...Object.values(toggles), notes, saveNote, copy, download, cancel, confirm],
+    panels: { notes: noteForm, tags: tagForm, bibtex: citationPanel, deletion: confirmation },
+    controls: [status, ...Object.values(toggles), notes, saveNote, tagInput, saveTags, copy, download, cancel, confirm],
     feedback: element("p", "message"),
   };
   card.feedback.setAttribute("role", "status");
@@ -667,12 +898,12 @@ function createPaperCard(paper) {
     toggles[name].setAttribute("aria-controls", panel.id);
   }
   showPanel(card);
-  row.append(paperDetails(paper), controls, card.feedback, ...Object.values(card.panels));
-  wirePaperCard(card, { noteForm, citation, copy, download, cancel, confirm });
+  row.append(paperDetails(paper), tagList, controls, card.feedback, ...Object.values(card.panels));
+  wirePaperCard(card, { noteForm, tagForm, citation, copy, download, cancel, confirm });
   return card;
 }
 
-function wirePaperCard(card, { noteForm, citation, copy, download, cancel, confirm }) {
+function wirePaperCard(card, { noteForm, tagForm, citation, copy, download, cancel, confirm }) {
   const path = paperPath(card.id);
 
   card.status.addEventListener("change", () => {
@@ -714,6 +945,32 @@ function wirePaperCard(card, { noteForm, citation, copy, download, cancel, confi
     });
   });
 
+  card.toggles.tags.addEventListener("click", () => {
+    const open = card.panels.tags.hidden;
+    showPanel(card, open ? "tags" : undefined);
+    message(card.feedback);
+    if (open) card.tagInput.focus();
+  });
+
+  tagForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    let tags;
+    try {
+      tags = parseTags(card.tagInput.value);
+    } catch (error) {
+      message(card.feedback, error.message, "error");
+      card.tagInput.focus();
+      return;
+    }
+    void runPaperAction(card, "Saving tags…", async (session, stillOpen) => {
+      const { data } = await api("PATCH", path, { body: { tags }, session });
+      if (!stillOpen()) return;
+      card.savedTags = card.tagInput.value = tags.join(", ");
+      storePaper(data);
+      message(card.feedback, tags.length ? "Tags saved." : "Tags removed.", "success");
+    });
+  });
+
   card.toggles.bibtex.addEventListener("click", () => {
     if (!card.panels.bibtex.hidden) {
       showPanel(card);
@@ -743,14 +1000,8 @@ function wirePaperCard(card, { noteForm, citation, copy, download, cancel, confi
   });
 
   download.addEventListener("click", () => {
-    const file = new Blob([citation.value], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(file);
-    const link = element("a");
-    link.href = url;
     const key = state.papers.get(card.id)?.doi || card.id;
-    link.download = `${key.replace(/[^a-z\d._-]+/gi, "-").slice(0, 100)}.bib`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadFile(citation.value, `${key.replace(/[^a-z\d._-]+/gi, "-").slice(0, 100)}.bib`, "text/plain;charset=utf-8");
   });
 
   card.toggles.deletion.addEventListener("click", () => {

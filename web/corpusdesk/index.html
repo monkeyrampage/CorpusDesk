@@ -3,11 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f7f3ea">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f7f3ea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#191714" media="(prefers-color-scheme: dark)">
   <title>CorpusDesk</title>
+  <link rel="icon" href="assets/corpusdesk/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/corpusdesk/app.css">
   <script src="assets/corpusdesk/app.js" defer></script>
   <script src="assets/corpusdesk/intake.js" defer></script>
+  <script src="assets/corpusdesk/account.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to reading desk</a>
@@ -19,6 +23,8 @@
       </a>
       <div id="account" class="account" hidden>
         <span id="account-name" class="account-name"></span>
+        <span id="session-clock" class="session-clock"></span>
+        <button id="account-toggle" class="button button-small" type="button" aria-expanded="false" aria-controls="account-panel">Account</button>
         <button id="logout" class="button button-small" type="button">Log out</button>
       </div>
     <span id="signed-out" class="masthead-note">Private research library</span>
@@ -33,6 +39,70 @@
       </div>
       <p id="notice" class="message global-message" role="status" aria-live="polite" aria-atomic="true"></p>
 
+      <section id="account-panel" class="surface account-panel" aria-labelledby="account-title" tabindex="-1" hidden>
+        <div class="section-heading">
+          <div>
+            <h2 id="account-title">Account and security</h2>
+            <p id="session-summary"></p>
+          </div>
+          <button id="account-close" type="button" class="text-button">Close</button>
+        </div>
+        <div class="account-grid">
+          <form id="password-form" class="account-block">
+            <h3>Change password</h3>
+            <p class="field-hint">Every session, including this one, is signed out afterwards.</p>
+            <label for="current-password">Current password
+              <input id="current-password" type="password" required maxlength="128" autocomplete="current-password">
+            </label>
+            <label for="new-password">New password
+              <input id="new-password" type="password" required minlength="10" maxlength="128" autocomplete="new-password">
+            </label>
+            <div id="new-strength" class="strength" hidden>
+              <span class="strength-track" aria-hidden="true"><span class="strength-fill"></span></span>
+              <span class="strength-label" aria-live="polite"></span>
+            </div>
+            <label for="confirm-password">Repeat new password
+              <input id="confirm-password" type="password" required minlength="10" maxlength="128" autocomplete="new-password">
+            </label>
+            <div class="form-footer">
+              <button class="button button-primary" type="submit">Change password</button>
+              <p id="password-feedback" class="message" role="status" aria-live="polite"></p>
+            </div>
+          </form>
+          <div class="account-block">
+            <h3>Sessions</h3>
+            <p class="field-hint">Used a shared computer? End every session for this account.</p>
+            <div class="form-footer">
+              <button id="logout-all" class="button" type="button">Sign out everywhere</button>
+              <p id="sessions-feedback" class="message" role="status" aria-live="polite"></p>
+            </div>
+            <h3 class="safeguards-title">How your data is protected</h3>
+            <ul class="safeguards">
+              <li>Passwords are stored only as salted scrypt hashes.</li>
+              <li>Sign-in tokens last one hour and are stored only as SHA-256 digests.</li>
+              <li>Five failed sign-ins lock the username for up to 15 minutes.</li>
+              <li>Your papers, notes, and tags are visible only to this account.</li>
+              <li>Every request travels over HTTPS.</li>
+            </ul>
+          </div>
+          <form id="delete-form" class="account-block danger-zone">
+            <h3>Delete account</h3>
+            <p class="field-hint">Permanently removes this account, every saved paper, note, and tag, and all sessions.</p>
+            <label for="delete-password">Password
+              <input id="delete-password" type="password" required maxlength="128" autocomplete="current-password">
+            </label>
+            <label class="check" for="delete-confirm">
+              <input id="delete-confirm" type="checkbox" required>
+              <span>I understand this cannot be undone.</span>
+            </label>
+            <div class="form-footer">
+              <button class="button button-danger-solid" type="submit">Delete account</button>
+              <p id="delete-feedback" class="message" role="status" aria-live="polite"></p>
+            </div>
+          </form>
+        </div>
+      </section>
+
       <section id="authentication" class="surface auth-card" aria-labelledby="auth-title">
         <div class="section-heading">
           <div>
@@ -46,11 +116,19 @@
             <label for="username">Username
               <input id="username" name="username" type="text" required minlength="3" maxlength="30" pattern="[A-Za-z0-9_]{3,30}" autocomplete="username" autocapitalize="none" spellcheck="false">
             </label>
-            <label for="password">Password
-              <input id="password" name="password" type="password" required minlength="10" maxlength="128" autocomplete="current-password">
-            </label>
+            <div class="field">
+              <label for="password">Password</label>
+              <div class="password-field">
+                <input id="password" name="password" type="password" required minlength="10" maxlength="128" autocomplete="current-password">
+                <button id="password-reveal" class="reveal" type="button" aria-controls="password" aria-pressed="false">Show</button>
+              </div>
+            </div>
           </div>
-          <p id="auth-hint" class="field-hint" hidden>Use 3 to 30 letters, digits, or underscores for your username and at least 10 characters for your password.</p>
+          <p id="auth-hint" class="field-hint" hidden>Use 3 to 30 letters, digits, or underscores for your username. Passwords need at least 10 characters and must not contain the username.</p>
+          <div id="auth-strength" class="strength" hidden>
+            <span class="strength-track" aria-hidden="true"><span class="strength-fill"></span></span>
+            <span class="strength-label" aria-live="polite"></span>
+          </div>
           <div class="form-footer">
             <button id="auth-submit" class="button button-primary" type="submit">Log in</button>
             <p id="auth-feedback" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
@@ -158,7 +236,36 @@
           <div class="stat reading"><span><span aria-hidden="true">◐</span> Reading</span><strong id="count-reading">—</strong></div>
           <div class="stat read"><span><span aria-hidden="true">●</span> Read</span><strong id="count-read">—</strong></div>
         </div>
+        <div id="progress" class="progress" hidden>
+          <progress id="progress-bar" max="1" value="0" aria-labelledby="progress-label"></progress>
+          <p id="progress-label" class="progress-label"></p>
+        </div>
         <p id="stats-feedback" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
+        <div id="queue-tools" class="queue-tools" hidden>
+          <div class="queue-filter">
+            <label class="visually-hidden" for="queue-filter">Filter your queue</label>
+            <span class="search-icon" aria-hidden="true"></span>
+            <input id="queue-filter" type="search" maxlength="100" placeholder="Filter by title, author, DOI, note, or tag" autocomplete="off" spellcheck="false">
+          </div>
+          <label class="visually-hidden" for="status-filter">Reading status</label>
+          <select id="status-filter">
+            <option value="">All statuses</option>
+            <option value="to_read">○ To read</option>
+            <option value="reading">◐ Reading</option>
+            <option value="read">● Read</option>
+          </select>
+          <label class="visually-hidden" for="queue-sort">Sort papers</label>
+          <select id="queue-sort">
+            <option value="newest">Newest saved</option>
+            <option value="oldest">Oldest saved</option>
+            <option value="updated">Recently updated</option>
+            <option value="title">Title A–Z</option>
+            <option value="year">Publication year</option>
+          </select>
+          <button id="export-csv" class="button button-small" type="button">Export CSV</button>
+        </div>
+        <div id="tag-filters" class="tag-filters" role="group" aria-label="Filter by tag" hidden></div>
+        <p id="filter-summary" class="message filter-summary" role="status" aria-live="polite" aria-atomic="true"></p>
         <p id="queue-feedback" class="queue-state" role="status" aria-live="polite" aria-atomic="true">Log in to see your reading queue.</p>
         <div id="paper-groups"></div>
       </section>
@@ -179,7 +286,7 @@
       </div>
       <p id="inspector-empty" class="inspector-empty">Requests will appear here as you use the desk.</p>
       <ol id="request-log" class="request-log" aria-label="API requests"></ol>
-      <p class="inspector-footer">Authentication responses and request headers are hidden.</p>
+      <p class="inspector-footer">Authentication responses, request bodies, and headers are hidden. Press <kbd>/</kbd> to search.</p>
     </aside>
   </div>
 </body>
