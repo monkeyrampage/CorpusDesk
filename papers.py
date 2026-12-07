@@ -18,6 +18,8 @@ papers = Blueprint('papers', __name__, url_prefix='/api')
 STATUSES = ('to_read', 'reading', 'read')
 PAPER_ID = re.compile(r'[0-9a-f]{64}')
 PREVIEW_LIMIT = 10
+TAG = re.compile(r'[a-z0-9][a-z0-9-]{0,29}')
+MAX_TAGS = 8
 
 
 def my_papers():
@@ -51,6 +53,20 @@ def read_existing(document):
     if not result.exists:
         abort(404, 'Paper not found.')
     return serialize(result)
+
+
+def normalize_tags(value):
+    """Return unique lowercase tags, or reject a list that does not fit the tag rules."""
+    if not isinstance(value, list) or len(value) > MAX_TAGS:
+        abort(400, f'Tags must be a list of at most {MAX_TAGS} entries.')
+    tags = []
+    for item in value:
+        tag = item.strip().lower() if isinstance(item, str) else ''
+        if not TAG.fullmatch(tag):
+            abort(400, 'Each tag must use 1-30 lowercase letters, digits, or hyphens.')
+        if tag not in tags:
+            tags.append(tag)
+    return tags
 
 
 def reference_for(doi):
@@ -189,7 +205,7 @@ def create():
         return serialize(saved), 200
     metadata = crossref.fetch(doi)
     now = datetime.now(UTC)
-    record = {**metadata, 'status': 'to_read', 'notes': '',
+    record = {**metadata, 'status': 'to_read', 'notes': '', 'tags': [],
               'created_at': now, 'updated_at': now}
     try:
         document.create(record)
@@ -204,12 +220,16 @@ def create():
 @papers.get('/papers')
 @login_required
 def list_papers():
-    """List the reader's papers newest first, optionally filtered by status."""
-    status = request.args.get('status')
+    """List the reader's papers newest first, optionally filtered by status and tag."""
+    status, tag = request.args.get('status'), request.args.get('tag')
     if status is not None and status not in STATUSES:
         abort(400, 'Unknown reading status.')
+    if tag is not None and not TAG.fullmatch(tag):
+        abort(400, 'Unknown tag format.')
     records = [serialize(snapshot) for snapshot in my_papers().stream()]
-    qualifying = [record for record in records if status is None or record['status'] == status]
+    qualifying = [record for record in records
+                  if (status is None or record['status'] == status)
+                  and (tag is None or tag in record.get('tags', []))]
     return {'items': sorted(qualifying, key=lambda record: record['created_at'], reverse=True)}
 
 
@@ -250,14 +270,16 @@ def bibtex(paper_id):
 @papers.patch('/papers/<paper_id>')
 @login_required
 def update(paper_id):
-    """Update reading status and notes on one existing saved paper."""
+    """Update the reading status, notes, or tags of one existing saved paper."""
     changes = json_object()
-    if not changes or changes.keys() - {'status', 'notes'}:
-        abort(400, 'Provide status, notes, or both.')
+    if not changes or changes.keys() - {'status', 'notes', 'tags'}:
+        abort(400, 'Provide status, notes, tags, or a combination.')
     if 'status' in changes and changes['status'] not in STATUSES:
         abort(400, 'Unknown reading status.')
     if 'notes' in changes and (not isinstance(changes['notes'], str) or len(changes['notes']) > 2000):
         abort(400, 'Notes must be a string of at most 2000 characters.')
+    if 'tags' in changes:
+        changes['tags'] = normalize_tags(changes['tags'])
     document = owned_document(paper_id)
     try:
         document.update({**changes, 'updated_at': datetime.now(UTC)})

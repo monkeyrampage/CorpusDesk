@@ -39,10 +39,21 @@ def json_error(error):
     return response
 
 
+SECURITY_HEADERS = {
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+}
+
+
 @app.after_request
 def protect_responses(response):
     """Protect private responses and limit the browser workspace to local assets."""
-    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers.update(SECURITY_HEADERS)
     if request.path.startswith('/api/'):
         response.headers['Cache-Control'] = 'no-store'
     if response.mimetype == 'text/html':
