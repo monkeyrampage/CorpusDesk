@@ -20,6 +20,8 @@ Save a search to get new candidates in your inbox each morning.
 
 ## Try the live app
 
+The hosted app runs on Google Cloud Run and stores your library in Firestore. All you need is a CorpusDesk account. The server handles paper lookups and saved searches. AI summaries are currently disabled on the hosted app. To run your own copy, see [Run locally](#run-locally).
+
 1. Open [CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) and choose **Create an account**. Pick any username (3–30 letters, digits, or underscores) and a password of at least 10 characters that does not contain the username.
 2. Log in. Your library is empty and private to you. Press **Load sample papers** to import eight well-known papers on cloud systems, AI, and data science, or search Crossref yourself.
 3. Things to try:
@@ -250,7 +252,16 @@ $env:GOOGLE_CLOUD_PROJECT = '<your-project-id>'
 & .\.venv\Scripts\python.exe -m flask --app main run --port 8080
 ```
 
-Set `CROSSREF_MAILTO` to an approved public contact if you want to use the Crossref polite pool, which also raises the Crossref slots per instance from 1 to 3. Without it, the demo uses the public API with an identifying user agent.
+Your own instance uses the same Crossref and OpenAlex services. Configure credentials according to the features you want.
+
+| Service | What you need |
+| --- | --- |
+| Firestore | A Google Cloud project with a Firestore Native database and permission to access it. Use Application Default Credentials locally or a runtime service account on Cloud Run. |
+| Crossref | The public API requires no key. Set `CROSSREF_MAILTO` to use the polite pool, which also raises the app's default Crossref concurrency from 1 to 3 per instance. [Crossref authentication](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication) |
+| OpenAlex | Basic metadata lookups work without a key. Set `OPENALEX_API_KEY` with a free key for higher usage limits. [OpenAlex authentication](https://help.openalex.org/api/authentication/) |
+| Claude | Set `ANTHROPIC_API_KEY` to enable optional abstract and PDF summaries. See [deployment setup](#deploy-on-google-cloud) for Secret Manager configuration. |
+
+For automatic daily saved searches on your own deployment, configure the Cloud Scheduler job in the deployment steps.
 
 ## Deploy on Google Cloud
 
@@ -356,3 +367,10 @@ The Firestore IAM grant controls which cloud identity can access the database. F
 - `scripts/smoke_test.py` drives the live checks, and `scripts/load_test.py` runs many readers at once. The `test_*.py` modules verify local API contracts and browser asset serving. `test_security.py` covers the lockout, account security routes, tags, and response headers. `test_capacity.py` covers the shared cache, single fetches, Crossref slots, and the rate-limit retry.
 - The password workflow follows the [Flask tutorial](https://flask.palletsprojects.com/en/stable/tutorial/views/) pattern. CorpusDesk uses its own Firestore-backed bearer session and document ownership implementation.
 - The deployment and SDK usage follow [Google Cloud's Flask quickstart](https://docs.cloud.google.com/run/docs/quickstarts/build-and-deploy/deploy-python-service) and [Firestore Python examples](https://github.com/GoogleCloudPlatform/python-docs-samples/blob/main/firestore/cloud-client/snippets.py). Metadata comes from the [Crossref REST API](https://api.crossref.org/) and the [OpenAlex API](https://docs.openalex.org/). Summaries use the [Claude API](https://docs.claude.com/) through the official `anthropic` Python SDK.
+
+## To do
+
+- [ ] Add publication-date filters and a **Newest first** sort to the main discovery search.
+- [ ] Show the abstract source beside the text and give readers a clear path to the publisher when an abstract is unavailable.
+- [ ] Add a dedicated administrator sign-in page with server-side role checks.
+- [ ] Guide new readers through finding a paper, saving it, adding a note, and exporting a citation.
