@@ -1,15 +1,15 @@
 # CorpusDesk
 
-CorpusDesk is a private workspace for scholarly literature, built for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Search Crossref, screen a journal, review a DOI shortlist, organize your reading with statuses, notes, and tags, and export BibTeX citations or a CSV of your queue. Each saved paper keeps its abstract, citation count, and topics, so a library of hundreds of papers stays searchable by full text. Collections, a drag-and-drop board, bulk actions, and optional Claude summaries help you work through it. Saved searches rerun every morning on Google Cloud Scheduler and collect newly registered papers in an inbox. Reimporting a paper preserves your notes, tags, and reading status. Accounts are protected by hashed passwords, expiring tokens, a failed-login lockout, password change, sign-out everywhere, and self-service account deletion. Administrators get a separate view of accounts, lockouts, and an audit log.
+CorpusDesk is a private reading workspace for scholarly papers, built for the DSAI 523 Cloud Computing and Distributed Systems mini-project. Find papers through Crossref, screen journals, and organize your library with notes, tags, and collections. Export citations or a CSV, and save searches to find new papers automatically.
 
 [Open CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) · [Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
 
-## For the instructor: try it yourself
+## Try the live app
 
 1. Open [CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) and choose **Create an account**. Pick any username (3–30 letters, digits, or underscores) and a password of at least 10 characters that does not contain the username.
 2. Log in. Your library is empty and private to you. Press **Load sample papers** to import eight well-known papers on cloud systems, AI, and data science, or search Crossref yourself.
 3. Things to try:
-   - open **Details** on a paper for its abstract, citations, topics, and citations to copy;
+   - open **Details** on a paper for available abstracts, citation counts, topics, and citation exports;
    - add tags and notes;
    - press **B** for the board and drag cards between columns;
    - search your library;
@@ -321,20 +321,6 @@ Omit `--pause` for a continuous acceptance run. Add `--intake` to check that jou
 | Option 2, database role-based access | Show the runtime service account's `roles/datastore.user` grant in Google Cloud IAM. It uses its attached identity without a user-managed key. Anonymous Firestore access returns `403`. [Firestore IAM roles](https://docs.cloud.google.com/firestore/native/docs/security/iam) |
 
 The Firestore IAM grant controls which cloud identity can access the database. Flask checks each user's session and restricts every paper lookup to that user's queue.
-
-### Optional recording walkthrough
-
-This sequence takes about 14 minutes. Open Firestore and sign in with a disposable browser account at `"$BaseUrl/app"` before recording. Start the smoke test with `--pause`.
-
-| Time | What to show |
-| --- | --- |
-| 0:00–1:00 | Introduce CorpusDesk, the group number, and each member's full name and student ID. Open the browser app over HTTPS, then compare the root health response's commit to `git log -1 --format=%H`. |
-| 1:00–3:30 | Screen a journal or run a regular Crossref search. Use the browser inspector to show a candidate's DOI, title, authors, and year. |
-| 3:30–6:30 | Step through import `201` with `Location`, the saved paper and BibTeX `200`, and the notes and status update. |
-| 6:30–8:30 | At the smoke test's Firestore pause after the update, show its paper document, notes, and status. Show the account subcollection and the session document ID format and expiry. Resume to show the repeat import returning `200` with the preserved note and the count moving from `to_read` to `reading`. |
-| 8:30–12:00 | Show the HTTPS origin and security headers, the scrypt and digest calls in `auth.py`, wrong-password rejection, Bob's cross-account `404` responses, and both queues' counts. Show the lockout `429`, the password change revoking both sessions, and account deletion. Open the browser's **Account** panel. Briefly show the runtime account's Firestore role on the IAM page. |
-| 12:00–13:30 | Sign in as the administrator: show the overview, the reader's `403` in the audit log, and unlock or disable a test account. Open a paper's **Details** to show the OpenAlex abstract and a stored summary, then search the library for a phrase from it. |
-| 13:30–14:15 | Show the README API and data-model tables and the source modules for the documented behavior. |
 
 ## Files and references
 
