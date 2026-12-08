@@ -4,6 +4,20 @@ CorpusDesk is a private reading workspace for scholarly papers, built for the DS
 
 [Open CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) · [Deployed service health](https://paper-queue-api-joe6hugpiq-ew.a.run.app/)
 
+## How it works
+
+```mermaid
+flowchart LR
+    accTitle: The CorpusDesk research workflow
+    accDescr: Find candidates in Crossref, a journal, or a DOI list. Choose what to save, then read, organize, and export your library.
+    Find["Find candidates<br/>Search, journal, or DOI list"]
+    Review["Review and save<br/>Choose papers to keep"]
+    Library["Use your library<br/>Read, take notes, and export"]
+    Find --> Review --> Library
+```
+
+Save a search to get new candidates in your inbox each morning.
+
 ## Try the live app
 
 1. Open [CorpusDesk](https://paper-queue-api-joe6hugpiq-ew.a.run.app/app) and choose **Create an account**. Pick any username (3–30 letters, digits, or underscores) and a password of at least 10 characters that does not contain the username.
@@ -59,16 +73,24 @@ No API route can grant the role. A project owner runs `scripts/set_role.py` with
 
 ## Architecture
 
-```text
-Browser app, terminal smoke test, or API client      Cloud Scheduler (daily, OIDC token)
-              |                                                  |
-              | HTTPS and bearer token                           | HTTPS
-              v                                                  v
-Google Cloud Run functions, running Flask <-----------------------+
-              |                     |
-              | runtime IAM         | REST over HTTPS
-              v                     v
-Firestore in Native mode          Crossref, OpenAlex, and (optional) the Claude API
+```mermaid
+flowchart LR
+    accTitle: CorpusDesk cloud architecture
+    accDescr: Browser and API clients call Flask over HTTPS. Cloud Scheduler calls Flask daily with a Google-signed token. Flask uses Firestore, Crossref, OpenAlex, and optionally Claude.
+    Client["Browser or API client"]
+    Scheduler["Cloud Scheduler<br/>Daily saved searches"]
+    API["Cloud Run functions<br/>Flask REST API"]
+    Store[("Firestore<br/>Private libraries and accounts")]
+    Crossref["Crossref<br/>Discovery and BibTeX"]
+    OpenAlex["OpenAlex<br/>Abstracts, citations, and topics"]
+    Claude["Claude API<br/>Optional summaries"]
+
+    Client -->|HTTPS| API
+    Scheduler -->|Google-signed OIDC token| API
+    API -->|Runtime IAM| Store
+    API --> Crossref
+    API --> OpenAlex
+    API -.-> Claude
 ```
 
 Cloud Run functions terminates HTTPS. The Flask routes authorize each private API request. The dedicated runtime service account uses Application Default Credentials with `roles/datastore.user`. Firestore stores accounts, session digests, account-scoped papers and collections, usage counters, and the audit log. Flask calls Crossref for search, first import, and BibTeX exports, OpenAlex for abstracts, citation counts, and topics, and the Claude API for summaries. The Anthropic key reaches the function from Secret Manager. Cloud Build builds the application and Artifact Registry holds its image.
